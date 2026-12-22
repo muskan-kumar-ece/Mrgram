@@ -76,6 +76,9 @@ export function deriveSharedRendezvousSecret(
   peerUid: Uint8Array,
 ): Uint8Array {
   const ecdhSecret = x25519.getSharedSecret(myX25519Priv, peerX25519Pub);
+  if (ecdhSecret.every((b) => b === 0)) {
+    throw new Error('Invalid peer X25519 public key (low-order point)');
+  }
   const info =
     compareBytes(myUid, peerUid) <= 0 ? concatBytes(myUid, peerUid) : concatBytes(peerUid, myUid);
   return hkdf(sha256, ecdhSecret, RENDEZVOUS_SALT, info, 32);

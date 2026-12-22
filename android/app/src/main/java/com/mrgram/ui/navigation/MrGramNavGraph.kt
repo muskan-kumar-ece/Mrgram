@@ -1,6 +1,7 @@
 package com.mrgram.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -17,6 +18,16 @@ import com.mrgram.ui.screens.StepPlaceholderScreen
 @Composable
 fun MrGramNavGraph(startDestination: String) {
     val navController = rememberNavController()
+
+    // If BLE permission is revoked while app is backgrounded, warm resume redirects straight to S2.
+    LaunchedEffect(startDestination) {
+        val currentRoute = navController.currentBackStackEntry?.destination?.route
+        if (startDestination == Routes.s2(returning = true) && currentRoute != Routes.S2_PERMISSIONS) {
+            navController.navigate(Routes.s2(returning = true)) {
+                popUpTo(0) { inclusive = true }
+            }
+        }
+    }
 
     NavHost(navController = navController, startDestination = startDestination) {
         composable(Routes.S1_WELCOME) {

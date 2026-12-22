@@ -339,16 +339,16 @@ Use this matrix during QA and before declaring any milestone complete:
 > **Instructions for Agents:** Update this table immediately when any task or step passes its exit gate. On resume or restart, read this table first to know the exact ground truth.
 
 ```yaml
-current_phase: "Step 1 Implemented (Automated Gates Passing; Physical 2-Phone QA Pending)"
+current_phase: "Step 1 Hardened (Audit Fixes H1–H6 Passing; Physical 2-Phone QA Pending)"
 active_step: "Step 1 — Project Skeleton, Shared Test Vectors, Crypto Core, SQLite & Onboarding"
 next_exact_task: "Run 2-phone Airplane Mode QA gate (S1–S3, S9 QR pairing), then proceed to Step 2"
 blocking_issues: "None (physical Android phones required for hardware Keystore & CameraX QR exit gate)"
-last_verified_gate: "Step 1 Automated Gate PASSED (2026-12-22): TS 6/6, Android 17/17, assembleDebug APK built"
+last_verified_gate: "Step 1 Audit Hardening Gate PASSED (2026-12-22): TS 7/7, Android 29/29, assembleDebug APK built"
 ```
 
 | Step | Title | Target Screens | Status | Verified Date | Notes / Commit Ref |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Step 1** | Crypto Core, Test Vectors, SQLite & Onboarding | `S1`, `S2`, `S3`, `S7` (Backup), `S9` | `[~] Automated Pass (Device QA Pending)` | 2026-12-22 | TS `vitest` 6/6, `tsc` OK, Android `testDebugUnitTest` 17/17, `app-debug.apk` built, Room v1 schema exported |
+| **Step 1** | Crypto Core, Test Vectors, SQLite & Onboarding | `S1`, `S2`, `S3`, `S7` (Backup), `S9` | `[~] Automated Pass (Hardened)` | 2026-12-22 | TS `vitest` 7/7, `tsc` OK, Android 29/29 (incl. adversarial CBOR/X25519 + S1/S3/S7/S9 VMs), `app-debug.apk` built |
 | **Step 2** | Foreground Service & 1-Hop BLE Chat | `GlobalStrip`, `BottomNav`, `S4`, `S6`, `S8` | `[ ] Pending` | — | — |
 | **Step 3** | Multi-Hop Mesh, Crowd Channels & SOS | `S5`, `S10` | `[ ] Pending` | — | — |
 | **Step 4** | Cloud Relay Server & Single-Bridge Flow | `S6` (Bridge Quotas), `S8` | `[ ] Pending` | — | — |

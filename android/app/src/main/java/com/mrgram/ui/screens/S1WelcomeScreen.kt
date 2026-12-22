@@ -140,7 +140,12 @@ class S1ViewModel @Inject constructor(
             _state.update { it.copy(restoreError = "Enter a valid 12-word BIP-39 recovery phrase.") }
             return
         }
-        val effectiveName = current.displayName.trim().ifEmpty { "MrGram User" }
+        val trimmedName = current.displayName.trim()
+        if (trimmedName.length == 1) {
+            _state.update { it.copy(restoreError = "Nickname must be at least 2 characters (or leave blank).") }
+            return
+        }
+        val effectiveName = trimmedName.ifEmpty { "MrGram User" }
         viewModelScope.launch {
             _state.update { it.copy(isSubmitting = true, restoreError = null) }
             try {

@@ -10,6 +10,8 @@ import java.util.Base64
 object CborCodec {
     const val QR_URI_PREFIX = "mrgram://v1/"
     private const val MAX_DECODE_BYTES = 40 * 1024
+    private const val MAX_QR_B64_CHARS = 1500
+    private const val MAX_MAP_ENTRIES = 32
 
     fun encodePacket(pkt: MrGramPacket): ByteArray = encodeMap(
         linkedMapOf(
@@ -175,6 +177,8 @@ object CborCodec {
         val trimmed = uri.trim()
         require(trimmed.startsWith(QR_URI_PREFIX)) { "Invalid MrGram QR URI prefix" }
         val b64 = trimmed.removePrefix(QR_URI_PREFIX)
+        require(b64.isNotEmpty() && b64.length <= MAX_QR_B64_CHARS) { "QR payload URI length out of bounds" }
+        require('=' !in b64) { "QR URI must use unpadded base64url" }
         val raw = Base64.getUrlDecoder().decode(b64)
         return decodeQrContact(raw)
     }
@@ -246,12 +250,20 @@ object CborCodec {
         val initial = reader.readByte()
         val major = (initial ushr 5) and 0x07
         require(major == 5) { "Expected CBOR map (major type 5), got $major" }
-        val count = reader.readLength(initial and 0x1F).toInt()
+        val countLong = reader.readLength(initial and 0x1F)
+        require(countLong in 0L..MAX_MAP_ENTRIES.toLong()) { "CBOR map entry count out of bounds: $countLong" }
+        val count = countLong.toInt()
         val result = LinkedHashMap<Int, Any>(count)
+        var prevKey = -1
         repeat(count) {
             val kInitial = reader.readByte()
             require(((kInitial ushr 5) and 0x07) == 0) { "Map keys must be unsigned integers" }
-            val key = reader.readLength(kInitial and 0x1F).toInt()
+            val keyLong = reader.readLength(kInitial and 0x1F)
+            require(keyLong in 0L..Int.MAX_VALUE.toLong()) { "CBOR map key out of range: $keyLong" }
+            val key = keyLong.toInt()
+            require(key !in result) { "Duplicate CBOR map key: $key" }
+            require(key > prevKey) { "Non-canonical CBOR map key order: $key after $prevKey" }
+            prevKey = key
             val value = reader.readValue()
             result[key] = value
         }
@@ -269,8 +281,10 @@ object CborCodec {
             return data[pos++].toInt() and 0xFF
         }
 
-        fun readBytes(count: Int): ByteArray {
-            require(count >= 0 && pos + count <= data.size) { "CBOR length out of bounds: $count" }
+        fun readBytes(countLong: Long): ByteArray {
+            require(countLong in 0L..MAX_DECODE_BYTES.toLong()) { "CBOR byte length out of bounds: $countLong" }
+            val count = countLong.toInt()
+            require(pos <= data.size - count) { "CBOR length exceeds remaining input: $count" }
             val out = data.copyOfRange(pos, pos + count)
             pos += count
             return out
@@ -278,20 +292,28 @@ object CborCodec {
 
         fun readLength(additional: Int): Long = when {
             additional < 24 -> additional.toLong()
-            additional == 24 -> readByte().toLong()
+            additional == 24 -> {
+                val v = readByte().toLong()
+                require(v >= 24L) { "Non-minimal CBOR uint8 encoding: $v" }
+                v
+            }
             additional == 25 -> {
                 val b0 = readByte().toLong()
                 val b1 = readByte().toLong()
-                (b0 shl 8) or b1
+                val v = (b0 shl 8) or b1
+                require(v > 0xFFL) { "Non-minimal CBOR uint16 encoding: $v" }
+                v
             }
             additional == 26 -> {
                 var v = 0L
                 repeat(4) { v = (v shl 8) or readByte().toLong() }
+                require(v > 0xFFFFL) { "Non-minimal CBOR uint32 encoding: $v" }
                 v
             }
             additional == 27 -> {
                 var v = 0L
                 repeat(8) { v = (v shl 8) or readByte().toLong() }
+                require(v >= 0L && v > 0xFFFFFFFFL) { "Non-minimal or overflowing CBOR uint64 encoding" }
                 v
             }
             else -> throw IllegalArgumentException("Unsupported CBOR additional info: $additional")
@@ -303,8 +325,8 @@ object CborCodec {
             val add = initial and 0x1F
             return when (major) {
                 0 -> readLength(add)
-                2 -> readBytes(readLength(add).toInt())
-                3 -> String(readBytes(readLength(add).toInt()), Charsets.UTF_8)
+                2 -> readBytes(readLength(add))
+                3 -> String(readBytes(readLength(add)), Charsets.UTF_8)
                 7 -> when (add) {
                     20 -> false
                     21 -> true

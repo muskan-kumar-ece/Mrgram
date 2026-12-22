@@ -113,6 +113,7 @@ object CryptoManager {
         val pub = X25519PublicKeyParameters(peerX25519Pub, 0)
         val ecdhSecret = ByteArray(32)
         priv.generateSecret(pub, ecdhSecret, 0)
+        require(ecdhSecret.any { it != 0.toByte() }) { "Invalid peer X25519 public key (low-order point)" }
 
         val info = if (compareUnsignedBytes(myUid, peerUid) <= 0) {
             myUid + peerUid

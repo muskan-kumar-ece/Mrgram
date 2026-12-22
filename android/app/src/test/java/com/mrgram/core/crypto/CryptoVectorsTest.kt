@@ -144,6 +144,16 @@ class CryptoVectorsTest {
         assertFalse(PowStamp.verify("chan:main-stage:tampered".toByteArray(Charsets.UTF_8), nonce, difficultyBits = 10))
     }
 
+    @Test
+    fun `rejects all-zero low-order X25519 peer public key`() {
+        val ids = loadJson("e2ee_vectors.json").getJSONObject("identities")
+        val alice = CryptoManager.deriveIdentityFromMnemonic(ids.getJSONObject("alice").getString("mnemonic"))
+        val bob = CryptoManager.deriveIdentityFromMnemonic(ids.getJSONObject("bob").getString("mnemonic"))
+        assertThrowsAny {
+            CryptoManager.deriveSharedRendezvousSecret(alice.x25519Priv, ByteArray(32), alice.uid, bob.uid)
+        }
+    }
+
     private fun assertThrowsAny(block: () -> Unit) {
         var threw = false
         try {

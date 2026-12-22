@@ -1,14 +1,19 @@
 package com.mrgram.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
+import android.provider.Settings
 import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
@@ -64,15 +69,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.mrgram.data.repo.ChatRepository
 import com.mrgram.data.repo.IdentityRepository
 import com.mrgram.data.repo.QrPairResult
@@ -91,6 +101,7 @@ import javax.inject.Inject
 
 data class S9UiState(
     val myQrUri: String? = null,
+    val myQrError: String? = null,
     val myFingerprint: String = "",
     val myName: String = "",
     val pairError: String? = null,
@@ -107,15 +118,33 @@ class S9ViewModel @Inject constructor(
     val state: StateFlow<S9UiState> = _state.asStateFlow()
 
     init {
+        loadMyQr()
+    }
+
+    fun loadMyQr() {
         viewModelScope.launch {
-            val id = identityRepository.getIdentity() ?: return@launch
-            val uri = identityRepository.buildSignedQrUri()
-            _state.update {
-                it.copy(
-                    myQrUri = uri,
-                    myFingerprint = id.fingerprint,
-                    myName = id.displayName,
-                )
+            try {
+                val id = identityRepository.getIdentity()
+                if (id == null) {
+                    _state.update { it.copy(myQrError = "Create your offline identity first on the Welcome screen.") }
+                    return@launch
+                }
+                val uri = identityRepository.buildSignedQrUri()
+                _state.update {
+                    it.copy(
+                        myQrUri = uri,
+                        myQrError = null,
+                        myFingerprint = id.fingerprint,
+                        myName = id.displayName,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        myQrUri = null,
+                        myQrError = e.message ?: "Unable to unlock private keys from Android Keystore.",
+                    )
+                }
             }
         }
     }
@@ -182,7 +211,7 @@ fun S9QrContactScreen(
 
             when (selectedTab) {
                 0 -> ScanQrTab(
-                    hasCameraPermissionInitially = viewModel.permissionChecker.snapshot().cameraGranted,
+                    permissionChecker = viewModel.permissionChecker,
                     pairError = state.pairError,
                     onQrDetected = { viewModel.submitScannedQr(it, onPaired) },
                     onClearError = viewModel::clearError,
@@ -192,6 +221,8 @@ fun S9QrContactScreen(
                     displayName = state.myName,
                     fingerprint = state.myFingerprint,
                     qrUri = state.myQrUri,
+                    qrError = state.myQrError,
+                    onRetry = viewModel::loadMyQr,
                 )
 
                 2 -> Column(
@@ -201,7 +232,7 @@ fun S9QrContactScreen(
                     Text("Online Handle Directory", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Surface(color = ext.warningSoft, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "Offline Directory Lookup is wired to the Cloud Relay Server in Step 4 / Step 8. Use Scan QR or My QR to pair instantly with zero internet.",
+                            "Online Directory Lookup is wired to the Cloud Relay Server in Step 4 / Step 8. Use Scan QR or My QR to pair instantly with zero internet.",
                             color = ext.warning,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(14.dp),
@@ -215,18 +246,32 @@ fun S9QrContactScreen(
 
 @Composable
 private fun ScanQrTab(
-    hasCameraPermissionInitially: Boolean,
+    permissionChecker: PermissionChecker,
     pairError: String?,
     onQrDetected: (String) -> Unit,
     onClearError: () -> Unit,
 ) {
     val ext = MrGramTheme.colors
-    var hasCamera by remember { mutableStateOf(hasCameraPermissionInitially) }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasCamera by remember { mutableStateOf(permissionChecker.snapshot().cameraGranted) }
+    var deniedOnce by remember { mutableStateOf(false) }
     var manualUri by remember { mutableStateOf("") }
     var scanLocked by remember { mutableStateOf(false) }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasCamera = permissionChecker.snapshot().cameraGranted
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasCamera = granted
+        if (!granted) deniedOnce = true
     }
 
     LaunchedEffect(pairError) {
@@ -266,7 +311,17 @@ private fun ScanQrTab(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Camera Permission Needed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text("Allow camera access to scan a peer's offline QR code, or paste their signed mrgram://v1/ URI below.", style = MaterialTheme.typography.bodySmall, color = ext.muted)
-                    Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("Enable Camera") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("Enable Camera") }
+                        if (deniedOnce) {
+                            OutlinedButton(onClick = {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                runCatching { context.startActivity(intent) }
+                            }) { Text("Open Settings") }
+                        }
+                    }
                 }
             }
         }
@@ -302,6 +357,8 @@ private fun MyQrTab(
     displayName: String,
     fingerprint: String,
     qrUri: String?,
+    qrError: String?,
+    onRetry: () -> Unit,
 ) {
     val ext = MrGramTheme.colors
     val clipboard = LocalClipboardManager.current
@@ -322,6 +379,17 @@ private fun MyQrTab(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (qrError != null) {
+            Surface(color = ext.dangerSoft, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Unable to Generate QR", color = ext.danger, fontWeight = FontWeight.Bold)
+                    Text(qrError, color = ext.danger, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = onRetry) { Text("Retry") }
+                }
+            }
+            return@Column
+        }
+
         Text(displayName.ifEmpty { "My Identity" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Card(
             colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color.White),
@@ -352,13 +420,17 @@ private fun MyQrTab(
     }
 }
 
-@Suppress("DEPRECATION")
 @Composable
 private fun OfflineQrCameraPreview(onDecoded: (String) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
-    val reader = remember { MultiFormatReader() }
+    val reader = remember {
+        MultiFormatReader().apply {
+            setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { analyzerExecutor.shutdown() }
@@ -374,21 +446,32 @@ private fun OfflineQrCameraPreview(onDecoded: (String) -> Unit) {
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
+                val resolutionSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                    )
+                    .build()
                 val analysis = ImageAnalysis.Builder()
-                    .setTargetResolution(Size(640, 480))
+                    .setResolutionSelector(resolutionSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(analyzerExecutor) { image ->
                     try {
-                        val buffer = image.planes[0].buffer
-                        val bytes = ByteArray(buffer.remaining())
-                        buffer.get(bytes)
+                        val plane = image.planes[0]
+                        val width = image.width
+                        val height = image.height
+                        val rowStride = plane.rowStride
+                        val pixelStride = plane.pixelStride
+                        val yBytes = extractTightYPlane(plane.buffer, width, height, rowStride, pixelStride)
                         val source = PlanarYUVLuminanceSource(
-                            bytes, image.width, image.height, 0, 0, image.width, image.height, false
+                            yBytes, width, height, 0, 0, width, height, false
                         )
                         val bitmap = BinaryBitmap(HybridBinarizer(source))
                         val result = reader.decodeWithState(bitmap)
-                        onDecoded(result.text)
+                        val decodedText = result.text
+                        if (decodedText != null) {
+                            mainExecutor.execute { onDecoded(decodedText) }
+                        }
                     } catch (_: Exception) {
                         // No QR in frame yet
                     } finally {
@@ -402,14 +485,51 @@ private fun OfflineQrCameraPreview(onDecoded: (String) -> Unit) {
                 } catch (_: Exception) {
                     // Camera unavailable on device/emulator
                 }
-            }, ContextCompat.getMainExecutor(ctx))
+            }, mainExecutor)
             previewView
         },
     )
 }
 
+/**
+ * Normalizes Android YUV_420_888 plane 0 (respecting rowStride/pixelStride padding)
+ * into a tightly packed width * height luminance byte array for ZXing.
+ */
+private fun extractTightYPlane(
+    buffer: java.nio.ByteBuffer,
+    width: Int,
+    height: Int,
+    rowStride: Int,
+    pixelStride: Int,
+): ByteArray {
+    buffer.rewind()
+    if (rowStride == width && pixelStride == 1 && buffer.remaining() >= width * height) {
+        return ByteArray(width * height).also { buffer.get(it) }
+    }
+    val out = ByteArray(width * height)
+    val rowBuffer = ByteArray(rowStride)
+    for (row in 0 until height) {
+        val toRead = minOf(rowStride, buffer.remaining())
+        buffer.get(rowBuffer, 0, toRead)
+        val outOffset = row * width
+        if (pixelStride == 1) {
+            System.arraycopy(rowBuffer, 0, out, outOffset, minOf(width, toRead))
+        } else {
+            for (col in 0 until width) {
+                val srcIdx = col * pixelStride
+                out[outOffset + col] = if (srcIdx < toRead) rowBuffer[srcIdx] else 0
+            }
+        }
+    }
+    return out
+}
+
 private fun generateQrBitmap(content: String, sizePx: Int): Bitmap {
-    val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx)
+    val hints = mapOf(
+        EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+        EncodeHintType.MARGIN to 2,
+    )
+    val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
     val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
     for (x in 0 until sizePx) {
         for (y in 0 until sizePx) {

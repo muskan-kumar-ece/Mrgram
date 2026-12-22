@@ -71,16 +71,25 @@ class ChatRepository @Inject constructor(
             return QrPairResult.Failure("Invalid QR signature — contact rejected.")
         }
 
-        val sharedSecret = CryptoManager.deriveSharedRendezvousSecret(
-            myX25519Priv = mySecrets.x25519Priv,
-            peerX25519Pub = payload.x25519Pub,
-            myUid = HexUtils.fromHex(myIdentity.uid),
-            peerUid = payload.uid,
-        )
+        val sanitizedName = sanitizeDisplayName(payload.name)
+        if (sanitizedName.isEmpty()) {
+            return QrPairResult.Failure("QR contact name is empty or contains invalid characters.")
+        }
+
+        val sharedSecret = try {
+            CryptoManager.deriveSharedRendezvousSecret(
+                myX25519Priv = mySecrets.x25519Priv,
+                peerX25519Pub = payload.x25519Pub,
+                myUid = HexUtils.fromHex(myIdentity.uid),
+                peerUid = payload.uid,
+            )
+        } catch (e: Exception) {
+            return QrPairResult.Failure("Invalid peer encryption key: ${e.message}")
+        }
 
         val entity = ContactEntity(
             userId = peerUidHex,
-            displayName = payload.name,
+            displayName = sanitizedName,
             handle = null,
             ed25519Pub = HexUtils.toHex(payload.ed25519Pub),
             x25519Pub = HexUtils.toHex(payload.x25519Pub),
@@ -95,4 +104,16 @@ class ChatRepository @Inject constructor(
 
     suspend fun insertMessageIfNew(message: MessageEntity): Boolean =
         messageDao.insertIgnore(message) != -1L
+
+    companion object {
+        /** Strips ISO control, format (including bidi override), and line-break characters from untrusted names. */
+        fun sanitizeDisplayName(raw: String): String =
+            raw.filter { ch ->
+                val type = Character.getType(ch)
+                type != Character.CONTROL.toInt() &&
+                    type != Character.FORMAT.toInt() &&
+                    type != Character.LINE_SEPARATOR.toInt() &&
+                    type != Character.PARAGRAPH_SEPARATOR.toInt()
+            }.trim().replace(Regex("\\s+"), " ").take(32)
+    }
 }

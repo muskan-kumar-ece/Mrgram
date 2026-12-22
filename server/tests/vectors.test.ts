@@ -163,4 +163,11 @@ describe('MrGram v1 shared test vectors (TypeScript)', () => {
       expect(bytesToHex(encodeMrGramPacket(decoded)), item.name).toBe(item.cbor_hex);
     }
   });
+
+  it('rejects all-zero low-order X25519 peer public key (RFC 7748 §6.1)', () => {
+    const a = deriveIdentityFromMnemonic(e2ee.identities.alice.mnemonic);
+    const b = deriveIdentityFromMnemonic(e2ee.identities.bob.mnemonic);
+    const zeroPub = new Uint8Array(32);
+    expect(() => deriveSharedRendezvousSecret(a.x25519Priv, zeroPub, a.uid, b.uid)).toThrow();
+  });
 });

@@ -143,10 +143,18 @@ fun S2PermissionsScreen(
             granted = snap.batteryUnrestricted,
             isRequired = false,
             onRequest = {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                val primary = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                     data = Uri.parse("package:${context.packageName}")
                 }
-                context.startActivity(intent)
+                val fallbackList = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                val fallbackApp = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                }
+                runCatching { context.startActivity(primary) }
+                    .onFailure {
+                        runCatching { context.startActivity(fallbackList) }
+                            .onFailure { runCatching { context.startActivity(fallbackApp) } }
+                    }
             },
         )
 

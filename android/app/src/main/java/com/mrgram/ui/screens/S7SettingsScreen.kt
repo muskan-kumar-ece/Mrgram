@@ -1,7 +1,9 @@
 package com.mrgram.ui.screens
 
+import android.app.Activity
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -24,6 +27,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -110,8 +114,10 @@ fun S7SettingsScreen(
     val ext = MrGramTheme.colors
     val context = LocalContext.current
     val codedPhySupported = remember(context) {
-        val bt = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        bt?.adapter?.isLeCodedPhySupported ?: false
+        runCatching {
+            val bt = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bt?.adapter?.isLeCodedPhySupported ?: false
+        }.getOrDefault(false)
     }
     var clearedNotice by remember { mutableStateOf(false) }
 
@@ -227,13 +233,22 @@ fun S7SettingsScreen(
     }
 
     mnemonic?.let { phrase ->
+        val activity = context as? Activity
+        var ackChecked by remember(phrase) { mutableStateOf(false) }
+
+        DisposableEffect(activity) {
+            val window = activity?.window
+            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        }
+
         AlertDialog(
             onDismissRequest = viewModel::dismissBackupPhrase,
             title = { Text("12-Word Recovery Phrase") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Write these 12 words down offline in order. Anyone with these words can restore your MrGram identity.",
+                        "Write these 12 words down offline in order. Screenshots are blocked while this phrase is visible.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ext.warning,
                     )
@@ -249,10 +264,17 @@ fun S7SettingsScreen(
                             modifier = Modifier.padding(12.dp),
                         )
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = ackChecked, onCheckedChange = { ackChecked = it })
+                        Text(
+                            "I understand MrGram cannot recover lost phrases.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = viewModel::confirmBackupSaved) {
+                Button(onClick = viewModel::confirmBackupSaved, enabled = ackChecked) {
                     Text("I Saved It Offline")
                 }
             },

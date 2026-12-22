@@ -123,4 +123,44 @@ class CborCodecVectorsTest {
     fun `rejects truncated CBOR packet`() {
         CborCodec.decodePacket(byteArrayOf(0xA1.toByte(), 0x00))
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects duplicate CBOR map keys`() {
+        // {0: 1, 0: 2}
+        CborCodec.decodeQrContact(byteArrayOf(0xA2.toByte(), 0x00, 0x01, 0x00, 0x02))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects unsorted non-canonical CBOR map keys`() {
+        // {1: 1, 0: 2}
+        CborCodec.decodeQrContact(byteArrayOf(0xA2.toByte(), 0x01, 0x01, 0x00, 0x02))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects non-minimal CBOR integer encoding`() {
+        // {0: uint8(1)} instead of {0: 1}
+        CborCodec.decodeQrContact(byteArrayOf(0xA1.toByte(), 0x00, 0x18, 0x01))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects overflowing 64-bit CBOR byte length`() {
+        // {0: bstr(0xFFFFFFFFFFFFFFFF)}
+        CborCodec.decodePacket(
+            byteArrayOf(
+                0xA1.toByte(), 0x00, 0x5B,
+                0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+                0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+            )
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects oversized QR URI`() {
+        CborCodec.decodeQrUri("mrgram://v1/" + "A".repeat(1600))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects padded QR URI`() {
+        CborCodec.decodeQrUri("mrgram://v1/oQAA=")
+    }
 }

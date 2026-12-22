@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -42,6 +43,7 @@ class KeystoreVault @Inject constructor(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
+    @Synchronized
     override fun saveSecrets(secrets: VaultSecrets) {
         val key = getOrCreateMasterKey()
         prefs.edit()
@@ -51,22 +53,25 @@ class KeystoreVault @Inject constructor(
             .commit()
     }
 
+    @Synchronized
     override fun loadSecrets(): VaultSecrets? {
         val encMnemonic = prefs.getString(KEY_MNEMONIC, null) ?: return null
         val encEd = prefs.getString(KEY_ED25519_PRIV, null) ?: return null
         val encX = prefs.getString(KEY_X25519_PRIV, null) ?: return null
-        val key = getOrCreateMasterKey()
         return try {
+            val key = getOrCreateMasterKey()
             VaultSecrets(
                 mnemonic = String(decrypt(key, encMnemonic), Charsets.UTF_8),
                 ed25519Priv = decrypt(key, encEd),
                 x25519Priv = decrypt(key, encX),
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to decrypt secrets from Android Keystore", e)
             null
         }
     }
 
+    @Synchronized
     override fun clear() {
         prefs.edit().clear().commit()
     }
@@ -113,6 +118,7 @@ class KeystoreVault @Inject constructor(
     }
 
     companion object {
+        private const val TAG = "KeystoreVault"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val MASTER_KEY_ALIAS = "mrgram_vault_master_v1"
         private const val PREFS_NAME = "mrgram_secret_vault"
