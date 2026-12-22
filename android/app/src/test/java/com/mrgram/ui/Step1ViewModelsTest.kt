@@ -129,7 +129,9 @@ class Step1ViewModelsTest {
         idRepo.createIdentity("Alice")
         vault.clear()
 
-        val chatRepo = ChatRepository(db.contactDao(), db.messageDao(), idRepo)
+        val engine = com.mrgram.daemon.DirectMessageEngine(db.identityDao(), db.contactDao(), db.messageDao(), db.seenPacketDao())
+        val meshRepo = MeshRepository(db.neighborRouteDao(), db.gatewayDao(), db.dtnOutboxDao())
+        val chatRepo = ChatRepository(db.contactDao(), db.messageDao(), idRepo, engine, FakeDaemon(), meshRepo)
         val vm = S9ViewModel(idRepo, chatRepo, FakePermissionChecker())
 
         assertNull(vm.state.value.myQrUri)

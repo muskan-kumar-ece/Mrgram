@@ -39,6 +39,12 @@ interface ContactDao {
     @Query("SELECT * FROM contacts ORDER BY display_name ASC")
     fun observeAll(): Flow<List<ContactEntity>>
 
+    @Query("SELECT * FROM contacts ORDER BY display_name ASC")
+    suspend fun getAllSnapshot(): List<ContactEntity>
+
+    @Query("SELECT * FROM contacts WHERE user_id = :userId LIMIT 1")
+    fun observeById(userId: String): Flow<ContactEntity?>
+
     @Query("SELECT * FROM contacts WHERE user_id = :userId LIMIT 1")
     suspend fun getById(userId: String): ContactEntity?
 
@@ -54,6 +60,12 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE chat_id = :chatId ORDER BY timestamp ASC")
     fun observeForChat(chatId: String): Flow<List<MessageEntity>>
 
+    @Query("SELECT * FROM messages ORDER BY timestamp DESC")
+    fun observeAllDesc(): Flow<List<MessageEntity>>
+
+    @Query("SELECT * FROM messages WHERE status = 'QUEUED' AND sender_id = :myUid ORDER BY timestamp ASC")
+    suspend fun getPendingOutbound(myUid: String): List<MessageEntity>
+
     @Query("SELECT * FROM messages WHERE msg_id = :msgId LIMIT 1")
     suspend fun getById(msgId: String): MessageEntity?
 
@@ -62,6 +74,9 @@ interface MessageDao {
 
     @Query("UPDATE messages SET status = :status, route_trace = :routeTrace WHERE msg_id = :msgId")
     suspend fun updateStatus(msgId: String, status: String, routeTrace: String)
+
+    @Query("UPDATE messages SET unread = 0 WHERE chat_id = :chatId AND unread = 1")
+    suspend fun markChatRead(chatId: String)
 }
 
 @Dao

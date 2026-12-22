@@ -11,7 +11,7 @@ import com.mrgram.ui.screens.MainShellScreen
 import com.mrgram.ui.screens.S1WelcomeScreen
 import com.mrgram.ui.screens.S2PermissionsScreen
 import com.mrgram.ui.screens.S3PresetScreen
-import com.mrgram.ui.screens.S8PlaceholderScreen
+import com.mrgram.ui.screens.S8ConversationScreen
 import com.mrgram.ui.screens.S9QrContactScreen
 import com.mrgram.ui.screens.StepPlaceholderScreen
 
@@ -60,7 +60,6 @@ fun MrGramNavGraph(startDestination: String) {
             S3PresetScreen(
                 onEnterMrGram = {
                     navController.navigate(Routes.MAIN_SHELL) {
-                        // Clear onboarding backstack so Back from S4 exits the app cleanly.
                         popUpTo(0) { inclusive = true }
                     }
                 }
@@ -72,6 +71,7 @@ fun MrGramNavGraph(startDestination: String) {
                 onOpenQrScan = { navController.navigate(Routes.s9("scan")) },
                 onOpenMyQr = { navController.navigate(Routes.s9("myqr")) },
                 onOpenChat = { chatId -> navController.navigate(Routes.s8(chatId)) },
+                onOpenSos = { navController.navigate(Routes.S10_SOS) },
                 onOpenLoraSetup = { navController.navigate(Routes.S12_LORA) },
             )
         }
@@ -95,9 +95,31 @@ fun MrGramNavGraph(startDestination: String) {
         composable(
             route = Routes.S8_CONVERSATION,
             arguments = listOf(navArgument("chatId") { type = NavType.StringType }),
+        ) {
+            S8ConversationScreen(
+                onBack = { navController.popBackStack() },
+                onOpenTrace = { msgId -> navController.navigate(Routes.s11(msgId)) },
+            )
+        }
+
+        composable(Routes.S10_SOS) {
+            StepPlaceholderScreen(
+                title = "SOS Flare (S10)",
+                subtitle = "1.5s hold gesture verified! Full Priority-0 SOS emergency broadcast & nearby flare feed arrive in Step 3.",
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(
+            route = Routes.S11_ROUTE_TRACE,
+            arguments = listOf(navArgument("msgId") { type = NavType.StringType }),
         ) { backStack ->
-            val chatId = backStack.arguments?.getString("chatId").orEmpty()
-            S8PlaceholderScreen(chatId = chatId, onBack = { navController.popBackStack() })
+            val msgId = backStack.arguments?.getString("msgId").orEmpty()
+            StepPlaceholderScreen(
+                title = "Route Trace (S11)",
+                subtitle = "Message ID: ${msgId.take(12)}… — Full chronological hop timeline & file chunk resume sheet arrive in Step 5 / Step 7.",
+                onBack = { navController.popBackStack() },
+            )
         }
 
         composable(Routes.S12_LORA) {

@@ -3,11 +3,14 @@ package com.mrgram.data.repo
 import com.mrgram.core.crypto.CryptoManager
 import com.mrgram.core.crypto.HexUtils
 import com.mrgram.core.protocol.CborCodec
+import com.mrgram.daemon.DaemonController
+import com.mrgram.daemon.DirectMessageEngine
 import com.mrgram.data.local.dao.ContactDao
 import com.mrgram.data.local.dao.MessageDao
 import com.mrgram.data.local.entities.ContactEntity
 import com.mrgram.data.local.entities.MessageEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -16,17 +19,67 @@ sealed class QrPairResult {
     data class Failure(val reason: String) : QrPairResult()
 }
 
+data class ChatListItem(
+    val userId: String,
+    val displayName: String,
+    val verifiedViaQr: Boolean,
+    val lastMessagePreview: String,
+    val lastTimestampSec: Long?,
+    val unreadCount: Int,
+    val reachabilityLabel: String,
+    val isDirectlyReachable: Boolean,
+)
+
 @Singleton
 class ChatRepository @Inject constructor(
     private val contactDao: ContactDao,
     private val messageDao: MessageDao,
     private val identityRepository: IdentityRepository,
+    private val directMessageEngine: DirectMessageEngine,
+    private val daemonController: DaemonController,
+    private val meshRepository: MeshRepository,
 ) {
     fun observeContacts(): Flow<List<ContactEntity>> = contactDao.observeAll()
+
+    fun observeContact(userId: String): Flow<ContactEntity?> = contactDao.observeById(userId)
 
     fun observeMessages(chatId: String): Flow<List<MessageEntity>> = messageDao.observeForChat(chatId)
 
     suspend fun getContact(userId: String): ContactEntity? = contactDao.getById(userId)
+
+    fun observeChatListItems(): Flow<List<ChatListItem>> = combine(
+        contactDao.observeAll(),
+        messageDao.observeAllDesc(),
+        meshRepository.nearbyPeers,
+    ) { contacts, messagesDesc, peers ->
+        val byChat = messagesDesc.groupBy { it.chatId }
+        val hasDirectPeers = peers.isNotEmpty()
+        contacts.map { contact ->
+            val thread = byChat[contact.userId].orEmpty()
+            val latest = thread.firstOrNull() // already DESC
+            val unread = thread.count { it.unread }
+            ChatListItem(
+                userId = contact.userId,
+                displayName = contact.displayName,
+                verifiedViaQr = contact.verifiedViaQr,
+                lastMessagePreview = latest?.bodyOrMediaRef ?: "QR-verified · Start encrypted chat",
+                lastTimestampSec = latest?.timestamp,
+                unreadCount = unread,
+                reachabilityLabel = if (hasDirectPeers) "Direct BT" else "DTN Queued",
+                isDirectlyReachable = hasDirectPeers,
+            )
+        }.sortedByDescending { it.lastTimestampSec ?: 0L }
+    }
+
+    suspend fun sendDirectText(contactId: String, text: String): String {
+        val frame = directMessageEngine.prepareOutboundText(contactId, text)
+        daemonController.notifyOutboundQueued(frame.msgId)
+        return frame.msgId
+    }
+
+    suspend fun markChatRead(chatId: String) {
+        messageDao.markChatRead(chatId)
+    }
 
     /**
      * Verifies a scanned offline QR URI (Ed25519 signature + UID binding),
@@ -53,13 +106,11 @@ class ChatRepository @Inject constructor(
             return QrPairResult.Failure("That is your own QR code.")
         }
 
-        // Verify UID matches BLAKE3(ed25519_pub)[0..15] to prevent key substitution
         val expectedUidHex = HexUtils.toHex(CryptoManager.blake3(payload.ed25519Pub, 16))
         if (peerUidHex != expectedUidHex) {
             return QrPairResult.Failure("QR identity mismatch — key may be spoofed.")
         }
 
-        // Verify Ed25519 signature over canonical unsigned QR fields (0..4)
         val unsigned = CborCodec.encodeQrContactUnsigned(
             v = payload.v,
             uid = payload.uid,
@@ -94,7 +145,9 @@ class ChatRepository @Inject constructor(
             ed25519Pub = HexUtils.toHex(payload.ed25519Pub),
             x25519Pub = HexUtils.toHex(payload.x25519Pub),
             sharedRendezvousSecret = HexUtils.toHex(sharedSecret),
-            serverRoutingToken = HexUtils.toHex(CryptoManager.blake3("mrgram-srv-token-v1:".toByteArray() + payload.ed25519Pub, 16)),
+            serverRoutingToken = HexUtils.toHex(
+                CryptoManager.blake3("mrgram-srv-token-v1:".toByteArray() + payload.ed25519Pub, 16)
+            ),
             verifiedViaQr = true,
             addedAt = nowEpochSec,
         )

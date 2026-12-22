@@ -1,25 +1,56 @@
 package com.mrgram.daemon
 
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.mrgram.data.repo.MeshRepository
+import com.mrgram.ui.navigation.PermissionChecker
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Abstraction between UI/onboarding (S3) and MeshDaemonService.
- * Step 1 provides a no-op stub; Step 2 binds the real Android Foreground Service.
+ * Abstraction between UI/onboarding/repositories and MeshDaemonService.
  */
 interface DaemonController {
     fun ensureMeshRunning()
+    fun notifyOutboundQueued(msgId: String) {}
     fun isRunning(): Boolean
 }
 
 @Singleton
-class StubDaemonController @Inject constructor() : DaemonController {
-    @Volatile
-    private var started = false
+class AndroidDaemonController @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val permissionChecker: PermissionChecker,
+    private val meshRepository: MeshRepository,
+) : DaemonController {
 
     override fun ensureMeshRunning() {
-        started = true
+        if (!permissionChecker.snapshot().canEnterMesh) return
+        val intent = Intent(context, MeshDaemonService::class.java)
+        runCatching {
+            ContextCompat.startForegroundService(context, intent)
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to start MeshDaemonService", err)
+        }
     }
 
-    override fun isRunning(): Boolean = started
+    override fun notifyOutboundQueued(msgId: String) {
+        if (!permissionChecker.snapshot().canEnterMesh) return
+        val intent = Intent(context, MeshDaemonService::class.java).apply {
+            action = MeshDaemonService.ACTION_FLUSH_OUTBOUND
+        }
+        runCatching {
+            ContextCompat.startForegroundService(context, intent)
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to wake MeshDaemonService for $msgId", err)
+        }
+    }
+
+    override fun isRunning(): Boolean = meshRepository.meshRunning.value
+
+    companion object {
+        private const val TAG = "AndroidDaemonController"
+    }
 }

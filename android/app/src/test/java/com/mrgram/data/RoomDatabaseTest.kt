@@ -129,7 +129,13 @@ class RoomDatabaseTest {
         // Switch DB to Bob and pair with Alice's QR
         val bobIdRepo = IdentityRepository(db.identityDao(), bobVault)
         val bob = bobIdRepo.createIdentity("Bob", mnemonic = bobMnemonic, nowEpochSec = 1000L)
-        val bobChatRepo = ChatRepository(db.contactDao(), db.messageDao(), bobIdRepo)
+        val bobEngine = com.mrgram.daemon.DirectMessageEngine(db.identityDao(), db.contactDao(), db.messageDao(), db.seenPacketDao())
+        val fakeDaemon = object : com.mrgram.daemon.DaemonController {
+            override fun ensureMeshRunning() {}
+            override fun isRunning() = true
+        }
+        val meshRepo = com.mrgram.data.repo.MeshRepository(db.neighborRouteDao(), db.gatewayDao(), db.dtnOutboxDao())
+        val bobChatRepo = ChatRepository(db.contactDao(), db.messageDao(), bobIdRepo, bobEngine, fakeDaemon, meshRepo)
 
         val res = bobChatRepo.pairFromQrUri(aliceQrUri, nowEpochSec = 1005L)
         assertTrue(res is QrPairResult.Success)

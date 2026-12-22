@@ -11,5 +11,5 @@ import javax.inject.Singleton
 abstract class DaemonModule {
     @Binds
     @Singleton
-    abstract fun bindDaemonController(impl: StubDaemonController): DaemonController
+    abstract fun bindDaemonController(impl: AndroidDaemonController): DaemonController
 }

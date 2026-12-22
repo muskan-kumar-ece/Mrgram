@@ -9,6 +9,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -17,14 +18,19 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.mrgram.daemon.DaemonController
 import com.mrgram.ui.navigation.LaunchDestination
 import com.mrgram.ui.navigation.LaunchViewModel
 import com.mrgram.ui.navigation.MrGramNavGraph
+import com.mrgram.ui.navigation.Routes
 import com.mrgram.ui.theme.MrGramTheme
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    @Inject lateinit var daemonController: DaemonController
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -45,6 +51,13 @@ class MainActivity : ComponentActivity() {
                         }
                         lifecycleOwner.lifecycle.addObserver(observer)
                         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+
+                    LaunchedEffect(dest) {
+                        val current = dest
+                        if (current is LaunchDestination.Resolved && current.route == Routes.MAIN_SHELL) {
+                            daemonController.ensureMeshRunning()
+                        }
                     }
 
                     when (val current = dest) {
