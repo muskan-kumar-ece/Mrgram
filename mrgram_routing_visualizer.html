@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MrGram — Hybrid Mesh &amp; Bridge Routing Visualizer</title>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --surface: #ffffff;
+      --card: #f8fafc;
+      --border: #dbe3ee;
+      --card-border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --accent: #0ea5e9;
+      --success: #059669;
+      --warning: #d97706;
+      --danger: #dc2626;
+      --chart-2: #0891b2;
+      --chart-3: #ea580c;
+      --shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --card: #1e293b;
+      --border: #334155;
+      --card-border: #263244;
+      --foreground: #f1f5f9;
+      --muted-foreground: #94a3b8;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --accent: #38bdf8;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --chart-2: #06b6d4;
+      --chart-3: #fb923c;
+      --shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 24px 16px;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--foreground);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+
+    .app-shell {
+      width: 100%;
+      max-width: 980px;
+      background: var(--surface);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      padding: 20px 24px;
+    }
+
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--card-border);
+      margin-bottom: 14px;
+    }
+
+    .title-group h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .title-group p {
+      margin: 2px 0 0;
+      font-size: 13px;
+      color: var(--muted-foreground);
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--card-border);
+      margin-bottom: 14px;
+    }
+
+    .tab-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .actions-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted-foreground);
+      cursor: pointer;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      color: var(--foreground);
+      border-color: var(--primary);
+    }
+
+    .btn.active {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+      box-shadow: 0 2px 10px rgba(37, 99, 235, 0.28);
+    }
+
+    .canvas-wrap {
+      width: 100%;
+      overflow-x: auto;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 10px;
+    }
+
+    svg#topo {
+      width: 100%;
+      min-width: 580px;
+      height: auto;
+      display: block;
+      user-select: none;
+    }
+
+    .link-dash {
+      stroke-dasharray: 6 5;
+      animation: dashFlow 1.2s linear infinite;
+    }
+
+    @keyframes dashFlow {
+      to { stroke-dashoffset: -22; }
+    }
+
+    .pulse-ring {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: pulseRing 1.6s ease-out infinite;
+    }
+
+    @keyframes pulseRing {
+      0% { transform: scale(0.95); opacity: 0.78; }
+      100% { transform: scale(1.38); opacity: 0; }
+    }
+
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      font-size: 13px;
+    }
+
+    .step-desc {
+      flex: 1;
+      min-width: 240px;
+      color: var(--foreground);
+    }
+
+    .step-label {
+      color: var(--primary);
+      font-weight: 700;
+      margin-right: 6px;
+    }
+
+    .badge {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted-foreground);
+      white-space: nowrap;
+    }
+
+    .step-dots {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .step-dot {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted-foreground);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.15s ease;
+    }
+
+    .step-dot.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-foreground);
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--card-border);
+      font-size: 12px;
+      color: var(--muted-foreground);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    @media (max-width: 640px) {
+      body { padding: 12px 8px; }
+      .app-shell { padding: 14px; border-radius: 12px; }
+      .title-group h1 { font-size: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="header">
+      <div class="title-group">
+        <h1>MrGram — Hybrid Mesh &amp; Bridge Routing Visualizer</h1>
+        <p>Interactive packet flow across Local Bluetooth Mesh, Internet Bridges, Dual-Bridge Leases, and DTN Blackout Mode</p>
+      </div>
+      <div class="actions-group">
+        <button id="pause-btn" class="btn" type="button">Pause</button>
+        <button id="replay-btn" class="btn" type="button">Replay</button>
+        <button id="theme-btn" class="btn" type="button">Dark Mode</button>
+      </div>
+    </header>
+
+    <div class="controls-row">
+      <div class="tab-group" role="tablist" aria-label="MrGram Routing Modes">
+        <button data-mode="local" class="btn mode-btn" type="button">1. Local Mesh</button>
+        <button data-mode="cloud" class="btn mode-btn" type="button">2. Bridge → Online</button>
+        <button data-mode="dual" class="btn mode-btn" type="button">3. Dual-Bridge Offline</button>
+        <button data-mode="dtn" class="btn mode-btn" type="button">4. Total Blackout (DTN)</button>
+      </div>
+      <div id="step-dots" class="step-dots" aria-label="Animation Steps"></div>
+    </div>
+
+    <div class="canvas-wrap">
+      <svg id="topo" viewBox="0 0 680 210" aria-label="MrGram Hybrid Routing Topology">
+        <rect x="8" y="10" width="256" height="190" rx="12" fill="var(--warning)" fill-opacity="0.08" stroke="var(--warning)" stroke-opacity="0.45" stroke-dasharray="4 4" />
+        <text x="20" y="29" font-size="12" font-weight="600" fill="var(--warning)">Zone A (Offline / Jammed)</text>
+
+        <rect x="278" y="10" width="124" height="190" rx="12" fill="var(--primary)" fill-opacity="0.08" stroke="var(--primary)" stroke-opacity="0.4" stroke-dasharray="4 4" />
+        <text x="292" y="29" font-size="12" font-weight="600" fill="var(--primary)">Cloud Core</text>
+
+        <rect x="416" y="10" width="256" height="190" rx="12" fill="var(--success)" fill-opacity="0.08" stroke="var(--success)" stroke-opacity="0.45" stroke-dasharray="4 4" />
+        <text id="zone-b-label" x="428" y="29" font-size="12" font-weight="600" fill="var(--success)">Zone B / Remote</text>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+        <g id="packet-layer"></g>
+      </svg>
+    </div>
+
+    <div class="status-bar">
+      <div id="step-desc" class="step-desc"></div>
+      <span id="transport-badge" class="badge"></span>
+    </div>
+
+    <div class="legend">
+      <span class="legend-item"><span class="swatch" style="background: var(--primary);"></span>Sender / Cloud Core</span>
+      <span class="legend-item"><span class="swatch" style="background: var(--chart-3);"></span>Bluetooth Relay Hop</span>
+      <span class="legend-item"><span class="swatch" style="background: var(--chart-2);"></span>Internet Bridge (Gateway)</span>
+      <span class="legend-item"><span class="swatch" style="background: var(--warning);"></span>DTN Carrier (Data Mule)</span>
+      <span class="legend-item"><span class="swatch" style="background: var(--success);"></span>Target Recipient</span>
+    </div>
+  </main>
+
+  <script>
+    const MODES = {
+      local: {
+        zoneB: "Zone B (Out of Range)",
+        badge: "BLE Mesh / Wi-Fi Direct",
+        nodes: [
+          { id: "sender", x: 54, y: 112, label: "You", sub: "Offline", role: "sender" },
+          { id: "r1", x: 140, y: 66, label: "Relay 1", sub: "Hop 1", role: "relay" },
+          { id: "r2", x: 140, y: 154, label: "Relay 2", sub: "Hop 2", role: "relay" },
+          { id: "target", x: 222, y: 112, label: "Target", sub: "Offline", role: "target" },
+          { id: "srv", x: 340, y: 112, label: "Server", sub: "Unused", role: "dim" },
+          { id: "g2", x: 544, y: 112, label: "Bridge", sub: "Idle", role: "dim" }
+        ],
+        edges: [
+          { from: "sender", to: "r1", label: "BLE", active: true },
+          { from: "r1", to: "r2", label: "Wi-Fi Direct", active: true },
+          { from: "r2", to: "target", label: "BLE", active: true },
+          { from: "sender", to: "r2", label: "Blocked", active: false }
+        ],
+        steps: [
+          { leg: ["sender", "r1"], text: "Local table shows Target 3 BT hops away. Relay 1 receives encrypted bundle (deduped by packet ID)." },
+          { leg: ["r1", "r2"], text: "Text travels via BLE Coded PHY; large files upgrade automatically to offline Wi-Fi Direct." },
+          { leg: ["r2", "target"], text: "Relay 2 delivers to Target offline without touching any internet server." },
+          { leg: ["target"], text: "Target decrypts E2EE payload and sends a tiny signed delivery ACK back." }
+        ]
+      },
+      cloud: {
+        zoneB: "Zone B (Online)",
+        badge: "Gateway Gradient → WSS/HTTPS",
+        nodes: [
+          { id: "sender", x: 54, y: 112, label: "You", sub: "Offline", role: "sender" },
+          { id: "r1", x: 138, y: 112, label: "Relay 1", sub: "Hop 1", role: "relay" },
+          { id: "g1", x: 222, y: 112, label: "Bridge G1", sub: "Has Data", role: "gateway" },
+          { id: "srv", x: 340, y: 112, label: "MrGram", sub: "Server", role: "server" },
+          { id: "target", x: 544, y: 112, label: "Target", sub: "Online", role: "target" }
+        ],
+        edges: [
+          { from: "sender", to: "r1", label: "Gradient", active: true },
+          { from: "r1", to: "g1", label: "Unicast", active: true },
+          { from: "g1", to: "srv", label: "Internet", active: true },
+          { from: "srv", to: "target", label: "Push / WS", active: true }
+        ],
+        steps: [
+          { leg: ["sender", "r1"], text: "Target isn't in local mesh. Sender routes along Bridge G1's Gateway Gradient beacon." },
+          { leg: ["r1", "g1"], text: "Relay 1 unicasts toward G1 (no crowd broadcast storm), keeping sender/payload E2EE." },
+          { leg: ["g1", "srv"], text: "Bridge G1 (within user's Bridge Mode quota) uploads the opaque bundle to MrGram Server." },
+          { leg: ["srv", "target"], text: "Server sees Target is online and delivers instantly via WebSocket / FCM Push." }
+        ]
+      },
+      dual: {
+        zoneB: "Zone B (Offline + Bridge)",
+        badge: "Dual-Bridge Lease Routing",
+        nodes: [
+          { id: "sender", x: 54, y: 112, label: "You", sub: "Offline", role: "sender" },
+          { id: "g1", x: 214, y: 112, label: "Bridge G1", sub: "Online", role: "gateway" },
+          { id: "srv", x: 340, y: 112, label: "MrGram", sub: "Lease DB", role: "server" },
+          { id: "g2", x: 466, y: 112, label: "Bridge G2", sub: "Online", role: "gateway" },
+          { id: "r2", x: 546, y: 68, label: "Relay B", sub: "Hop 1", role: "relay" },
+          { id: "target", x: 622, y: 112, label: "Target", sub: "Offline", role: "target" }
+        ],
+        edges: [
+          { from: "sender", to: "g1", label: "BLE Mesh", active: true },
+          { from: "g1", to: "srv", label: "Upload", active: true },
+          { from: "srv", to: "g2", label: "Push to G2", active: true },
+          { from: "g2", to: "r2", label: "BLE", active: true },
+          { from: "r2", to: "target", label: "BLE", active: true }
+        ],
+        steps: [
+          { leg: ["sender", "g1"], text: "Target previously registered a signed Reachability Lease ('via G2, 2 hops'). Sender hits G1." },
+          { leg: ["g1", "srv"], text: "Bridge G1 uploads the E2EE message to MrGram Server." },
+          { leg: ["srv", "g2"], text: "Server looks up Target's active Reachability Lease in Redis and dispatches bundle to Bridge G2." },
+          { leg: ["g2", "r2", "target"], text: "Bridge G2 routes down its local Bluetooth mesh via Relay B to offline Target!" }
+        ]
+      },
+      dtn: {
+        zoneB: "Remote / Signal Returns",
+        badge: "DTN Store-Carry-Forward",
+        nodes: [
+          { id: "sender", x: 54, y: 112, label: "You", sub: "Blackout", role: "sender" },
+          { id: "mule", x: 138, y: 112, label: "Carrier", sub: "Walking...", role: "mule" },
+          { id: "mule2", x: 222, y: 112, label: "Carrier*", sub: "Gets Signal", role: "gateway" },
+          { id: "srv", x: 340, y: 112, label: "MrGram", sub: "Server", role: "server" },
+          { id: "target", x: 544, y: 112, label: "Target", sub: "Online", role: "target" }
+        ],
+        edges: [
+          { from: "sender", to: "mule", label: "Bloom Sync", active: true },
+          { from: "mule", to: "mule2", label: "Moves Out", active: true },
+          { from: "mule2", to: "srv", label: "Auto-Upload", active: true },
+          { from: "srv", to: "target", label: "Delivered", active: true }
+        ],
+        steps: [
+          { leg: ["sender", "mule"], text: "No internet bridge nearby. Sender stores E2EE bundle locally & syncs to passing Carrier via Bloom filter." },
+          { leg: ["mule", "mule2"], text: "Carrier physically walks out of the jammed/remote zone carrying the encrypted bundle." },
+          { leg: ["mule2", "srv"], text: "Carrier regains cellular/Wi-Fi and automatically uploads queued bundles in the background." },
+          { leg: ["srv", "target"], text: "MrGram Server delivers the message to Target and clears the DTN relay cache." }
+        ]
+      }
+    };
+
+    const ROLE_COLORS = {
+      sender: { stroke: "var(--primary)", fill: "var(--primary)" },
+      target: { stroke: "var(--success)", fill: "var(--success)" },
+      gateway: { stroke: "var(--chart-2)", fill: "var(--chart-2)" },
+      server: { stroke: "var(--primary)", fill: "var(--primary)" },
+      relay: { stroke: "var(--chart-3)", fill: "var(--chart-3)" },
+      mule: { stroke: "var(--warning)", fill: "var(--warning)" },
+      dim: { stroke: "var(--border)", fill: "var(--muted-foreground)" }
+    };
+
+    let currentMode = "dual";
+    let animTimer = null;
+    let currentStep = 0;
+    let isPaused = false;
+
+    const edgesEl = document.getElementById("edges");
+    const nodesEl = document.getElementById("nodes");
+    const packetEl = document.getElementById("packet-layer");
+    const descEl = document.getElementById("step-desc");
+    const badgeEl = document.getElementById("transport-badge");
+    const zoneBLabel = document.getElementById("zone-b-label");
+    const stepDotsEl = document.getElementById("step-dots");
+    const buttons = document.querySelectorAll(".mode-btn");
+    const pauseBtn = document.getElementById("pause-btn");
+    const themeBtn = document.getElementById("theme-btn");
+
+    // Initialize theme from system preference
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      document.documentElement.setAttribute("data-theme", "dark");
+      themeBtn.textContent = "Light Mode";
+    }
+
+    themeBtn.addEventListener("click", () => {
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      if (isDark) {
+        document.documentElement.removeAttribute("data-theme");
+        themeBtn.textContent = "Dark Mode";
+      } else {
+        document.documentElement.setAttribute("data-theme", "dark");
+        themeBtn.textContent = "Light Mode";
+      }
+    });
+
+    function getNode(modeObj, id) {
+      return modeObj.nodes.find(n => n.id === id);
+    }
+
+    function updateButtons() {
+      buttons.forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.mode === currentMode);
+      });
+    }
+
+    function updateStepDots() {
+      const steps = MODES[currentMode].steps;
+      stepDotsEl.innerHTML = steps.map((_, idx) =>
+        `<button class="step-dot ${idx === currentStep ? "active" : ""}" data-step="${idx}" type="button" title="Jump to Step ${idx + 1}">${idx + 1}</button>`
+      ).join("");
+      stepDotsEl.querySelectorAll(".step-dot").forEach(dot => {
+        dot.addEventListener("click", () => {
+          currentStep = Number(dot.dataset.step);
+          renderPacketStep(currentMode, currentStep);
+          if (!isPaused) resetInterval();
+        });
+      });
+    }
+
+    function renderTopology(modeKey) {
+      const m = MODES[modeKey];
+      zoneBLabel.textContent = m.zoneB;
+      badgeEl.textContent = m.badge;
+
+      edgesEl.innerHTML = m.edges.map(e => {
+        const a = getNode(m, e.from);
+        const b = getNode(m, e.to);
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2 - 12;
+        const stroke = e.active ? "var(--primary)" : "var(--border)";
+        const cls = e.active ? "link-dash" : "";
+        const opacity = e.active ? "0.78" : "0.45";
+        return `
+          <line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"
+            stroke="${stroke}" stroke-width="${e.active ? 2.4 : 1.5}"
+            stroke-opacity="${opacity}" class="${cls}" />
+          <text x="${mx}" y="${my}" text-anchor="middle" font-size="12" font-weight="500"
+            fill="var(--muted-foreground)">${e.label}</text>
+        `;
+      }).join("");
+
+      nodesEl.innerHTML = m.nodes.map(n => {
+        const c = ROLE_COLORS[n.role] || ROLE_COLORS.relay;
+        const dim = n.role === "dim" ? 0.45 : 1;
+        return `
+          <g opacity="${dim}">
+            <rect x="${n.x - 36}" y="${n.y - 17}" width="72" height="34" rx="9" fill="var(--surface)" stroke="${c.stroke}" stroke-width="2" />
+            <rect x="${n.x - 36}" y="${n.y - 17}" width="72" height="34" rx="9" fill="${c.fill}" fill-opacity="0.14" />
+            <text x="${n.x}" y="${n.y + 4}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">${n.label}</text>
+            <text x="${n.x}" y="${n.y + 32}" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">${n.sub}</text>
+          </g>
+        `;
+      }).join("");
+    }
+
+    function renderPacketStep(modeKey, stepIdx) {
+      const m = MODES[modeKey];
+      const stepObj = m.steps[stepIdx];
+      const pts = stepObj.leg.map(id => getNode(m, id));
+      const startPt = pts[0];
+
+      updateStepDots();
+      descEl.innerHTML = `<span class="step-label">Step ${stepIdx + 1}/${m.steps.length}:</span>${stepObj.text}`;
+
+      packetEl.innerHTML = `
+        <circle cx="${startPt.x}" cy="${startPt.y}" r="22" fill="none" stroke="var(--primary)" stroke-width="2" class="pulse-ring" />
+        <g id="pkt" transform="translate(${startPt.x}, ${startPt.y})">
+          <rect x="-11" y="-33" width="22" height="15" rx="3" fill="var(--primary)" />
+          <path d="M-11 -31 L0 -24 L11 -31" fill="none" stroke="var(--primary-foreground)" stroke-width="1.5" />
+        </g>
+      `;
+
+      if (pts.length > 1) {
+        const pkt = document.getElementById("pkt");
+        const start = performance.now();
+        const segCount = pts.length - 1;
+        const totalDur = 1350;
+
+        function tick(now) {
+          if (currentMode !== modeKey || currentStep !== stepIdx) return;
+          const progress = Math.min(1, (now - start) / totalDur);
+          const scaled = progress * segCount;
+          const segIdx = Math.min(segCount - 1, Math.floor(scaled));
+          const localT = scaled - segIdx;
+          const ease = localT < 0.5 ? 2 * localT * localT : 1 - Math.pow(-2 * localT + 2, 2) / 2;
+          const a = pts[segIdx];
+          const b = pts[segIdx + 1];
+          const x = a.x + (b.x - a.x) * ease;
+          const y = a.y + (b.y - a.y) * ease;
+          pkt.setAttribute("transform", `translate(${x}, ${y})`);
+          if (progress < 1) requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      }
+    }
+
+    function resetInterval() {
+      clearInterval(animTimer);
+      animTimer = setInterval(() => {
+        const stepsLen = MODES[currentMode].steps.length;
+        currentStep = (currentStep + 1) % stepsLen;
+        renderPacketStep(currentMode, currentStep);
+      }, 2800);
+    }
+
+    function startScenario(modeKey) {
+      currentMode = modeKey;
+      currentStep = 0;
+      clearInterval(animTimer);
+      updateButtons();
+      renderTopology(modeKey);
+      renderPacketStep(modeKey, 0);
+      if (!isPaused) resetInterval();
+    }
+
+    pauseBtn.addEventListener("click", () => {
+      isPaused = !isPaused;
+      pauseBtn.textContent = isPaused ? "Resume" : "Pause";
+      if (isPaused) clearInterval(animTimer);
+      else resetInterval();
+    });
+
+    buttons.forEach(btn => {
+      btn.addEventListener("click", () => startScenario(btn.dataset.mode));
+    });
+    document.getElementById("replay-btn").addEventListener("click", () => {
+      isPaused = false;
+      pauseBtn.textContent = "Pause";
+      startScenario(currentMode);
+    });
+
+    startScenario("dual");
+  </script>
+</body>
+</html>

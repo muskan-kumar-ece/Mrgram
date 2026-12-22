@@ -1,0 +1,48 @@
+{
+  "description": "MrGram v1 deterministic E2EE, BIP-39 identity, and QR signature vectors",
+  "identities": {
+    "alice": {
+      "entropy_hex": "000102030405060708090a0b0c0d0e0f",
+      "mnemonic": "abandon amount liar amount expire adjust cage candy arch gather drum buyer",
+      "uid_hex": "4e5fd53f17ac24f7e11733b42ba1ee4b",
+      "ed25519_priv_hex": "89d2faa597e0f458e8993f3e49a5deb2e031fe934c7ad1f7865289973b7d2408",
+      "ed25519_pub_hex": "bf9c63bf9368cf509b65b2fe47a726955f54b4eb270201a28925eada613d4ea8",
+      "x25519_priv_hex": "08b4a21f3a143a7dfaca27ea2026372fd8007733511af4f07a17087918dbd972",
+      "x25519_pub_hex": "cc99055a12b3fa3f8fe523c94dc1b2c47dcd8c53829ebe21aa00771d7055f17e",
+      "fingerprint": "6B1A 6A85 E9A0 F16E 0D49 7BEE"
+    },
+    "bob": {
+      "entropy_hex": "101112131415161718191a1b1c1d1e1f",
+      "mnemonic": "avoid mass luggage choice fabric argue gather cash brand thought elegant divide",
+      "uid_hex": "1841f48621722a93dacbd32430df79e4",
+      "ed25519_priv_hex": "5a38db8ab07cca7c25f4005e9accd7140224709c57308d8883c80744f76b650a",
+      "ed25519_pub_hex": "9d3adc578c3cc3f2f466f251c4ea8225d0015e4f2d3c064b034193699b5e2592",
+      "x25519_priv_hex": "b0253efb2e6ff034128d57a92b6c588b40305e7e4aceebc620868f7703732067",
+      "x25519_pub_hex": "fd9b8ce26f1be796e309ae512ac5180f6d731fea58b578ed2f12f99676a16108",
+      "fingerprint": "02F6 AD50 9B85 7F3C B71A A519"
+    }
+  },
+  "shared_rendezvous_secret_hex": "97b4fb09347de525d9e0596fa8590ead29b8ba8ebd989d1706f7963b73eef749",
+  "aead": {
+    "msg_id_hex": "a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8",
+    "packet_type": 1,
+    "dest_tag_hex": "f7b3efabd81dedf27fc27a7a",
+    "created_at": 1797916200,
+    "aad_cbor_hex": "a5000101010250a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8034cf7b3efabd81dedf27fc27a7a041a6b2a0628",
+    "nonce_hex": "000102030405060708090a0b0c0d0e0f1011121314151617",
+    "plaintext_utf8": "Meet at Base Camp 2 before sunset!",
+    "plaintext_hex": "4d65657420617420426173652043616d702032206265666f72652073756e73657421",
+    "sealed_blob_hex": "000102030405060708090a0b0c0d0e0f10111213141516175a20087bf12a7ee84bc336be713cc8bda87fb48e84772552a34ff5641ea814b01b7108f883d37c6c07b493b0bf3bb72e1491"
+  },
+  "qr_contact": {
+    "v": 1,
+    "uid_hex": "4e5fd53f17ac24f7e11733b42ba1ee4b",
+    "name": "Alice",
+    "ed25519_pub_hex": "bf9c63bf9368cf509b65b2fe47a726955f54b4eb270201a28925eada613d4ea8",
+    "x25519_pub_hex": "cc99055a12b3fa3f8fe523c94dc1b2c47dcd8c53829ebe21aa00771d7055f17e",
+    "unsigned_cbor_hex": "a5000101504e5fd53f17ac24f7e11733b42ba1ee4b0265416c696365035820bf9c63bf9368cf509b65b2fe47a726955f54b4eb270201a28925eada613d4ea8045820cc99055a12b3fa3f8fe523c94dc1b2c47dcd8c53829ebe21aa00771d7055f17e",
+    "sig_hex": "2f9681cd8976e3cc4cfea96d34a150002847d91ab0a001f25ebdaff1d0bbe47ca36217602e0b7a691c14c919f36649b8e04f96e3dcfa26e393b6ef366c655609",
+    "signed_cbor_hex": "a6000101504e5fd53f17ac24f7e11733b42ba1ee4b0265416c696365035820bf9c63bf9368cf509b65b2fe47a726955f54b4eb270201a28925eada613d4ea8045820cc99055a12b3fa3f8fe523c94dc1b2c47dcd8c53829ebe21aa00771d7055f17e0558402f9681cd8976e3cc4cfea96d34a150002847d91ab0a001f25ebdaff1d0bbe47ca36217602e0b7a691c14c919f36649b8e04f96e3dcfa26e393b6ef366c655609",
+    "uri": "mrgram://v1/pgABAVBOX9U_F6wk9-EXM7Qroe5LAmVBbGljZQNYIL-cY7-TaM9Qm2Wy_kenJpVfVLTrJwIBookl6tphPU6oBFggzJkFWhKz-j-P5SPJTcGyxH3NjFOCnr4hqgB3HXBV8X4FWEAvloHNiXbjzEz-qW00oVAAKEfZGrCgAfJeva_x0LvkfKNiF2AuC3ppHBTJGfNmSbjgT5bj3Pom45O27zZsZVYJ"
+  }
+}

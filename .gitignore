@@ -1,0 +1,24 @@
+# Build outputs
+**/build/
+**/.gradle/
+**/dist/
+**/out/
+**/node_modules/
+*.apk
+*.aab
+*.dex
+*.class
+
+# Local config & secrets
+android/local.properties
+*.keystore
+*.jks
+.env
+.env.*
+!.env.example
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

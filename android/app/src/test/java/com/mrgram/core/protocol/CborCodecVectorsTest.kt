@@ -1,0 +1,126 @@
+package com.mrgram.core.protocol
+
+import com.mrgram.core.crypto.CryptoManager
+import com.mrgram.core.crypto.HexUtils
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CborCodecVectorsTest {
+
+    private fun loadJson(name: String): JSONObject {
+        val stream = javaClass.classLoader!!.getResourceAsStream(name)
+            ?: error("Missing shared test vector: $name")
+        return JSONObject(stream.bufferedReader(Charsets.UTF_8).readText())
+    }
+
+    @Test
+    fun `matches QR contact CBOR, URI, and Ed25519 signature`() {
+        val qrJson = loadJson("e2ee_vectors.json").getJSONObject("qr_contact")
+        val uid = HexUtils.fromHex(qrJson.getString("uid_hex"))
+        val edPub = HexUtils.fromHex(qrJson.getString("ed25519_pub_hex"))
+        val xPub = HexUtils.fromHex(qrJson.getString("x25519_pub_hex"))
+        val sig = HexUtils.fromHex(qrJson.getString("sig_hex"))
+
+        val unsigned = CborCodec.encodeQrContactUnsigned(
+            v = qrJson.getInt("v"),
+            uid = uid,
+            name = qrJson.getString("name"),
+            ed25519Pub = edPub,
+            x25519Pub = xPub,
+        )
+        assertEquals(qrJson.getString("unsigned_cbor_hex"), HexUtils.toHex(unsigned))
+        assertTrue(CryptoManager.verifyEd25519(edPub, unsigned, sig))
+
+        val payload = QrContactPayload(qrJson.getInt("v"), uid, qrJson.getString("name"), edPub, xPub, sig)
+        assertEquals(qrJson.getString("signed_cbor_hex"), HexUtils.toHex(CborCodec.encodeQrContact(payload)))
+        assertEquals(qrJson.getString("uri"), CborCodec.encodeQrUri(payload))
+
+        val decoded = CborCodec.decodeQrUri(qrJson.getString("uri"))
+        assertEquals(payload.name, decoded.name)
+        assertEquals(HexUtils.toHex(payload.uid), HexUtils.toHex(decoded.uid))
+
+        val tamperedUnsigned = CborCodec.encodeQrContactUnsigned(1, uid, "Mallory", edPub, xPub)
+        assertFalse(CryptoManager.verifyEd25519(edPub, tamperedUnsigned, sig))
+    }
+
+    @Test
+    fun `matches GW_BEACON, REACH_LEASE, and all MRGRAM_PKT vectors byte-for-byte`() {
+        val cborJson = loadJson("cbor_packets.json")
+
+        val g = cborJson.getJSONObject("gw_beacon_payload")
+        val beacon = GwBeaconPayload(
+            gwId = g.getString("gw_id"),
+            seq = g.getLong("seq"),
+            hopCount = g.getInt("hop_count"),
+            maxHops = g.getInt("max_hops"),
+            acceptsFiles = g.getBoolean("accepts_files"),
+            congestionScore = g.getInt("congestion_score"),
+            ttlSec = g.getInt("ttl_sec"),
+        )
+        val beaconBytes = CborCodec.encodeGwBeacon(beacon)
+        assertEquals(g.getString("cbor_hex"), HexUtils.toHex(beaconBytes))
+        assertEquals(beacon, CborCodec.decodeGwBeacon(beaconBytes))
+
+        val l = cborJson.getJSONObject("reach_lease_payload")
+        val token = HexUtils.fromHex(l.getString("server_routing_token_hex"))
+        val leaseUnsigned = CborCodec.encodeReachLeaseUnsigned(
+            serverRoutingToken = token,
+            gwId = l.getString("gw_id"),
+            hopDistance = l.getInt("hop_distance"),
+            issuedAt = l.getLong("issued_at"),
+            expiresAt = l.getLong("expires_at"),
+        )
+        assertEquals(l.getString("unsigned_cbor_hex"), HexUtils.toHex(leaseUnsigned))
+
+        val lease = ReachLeasePayload(
+            serverRoutingToken = token,
+            gwId = l.getString("gw_id"),
+            hopDistance = l.getInt("hop_distance"),
+            issuedAt = l.getLong("issued_at"),
+            expiresAt = l.getLong("expires_at"),
+            targetSig = HexUtils.fromHex(l.getString("target_sig_hex")),
+        )
+        val leaseBytes = CborCodec.encodeReachLease(lease)
+        assertEquals(l.getString("signed_cbor_hex"), HexUtils.toHex(leaseBytes))
+        assertEquals(lease.gwId, CborCodec.decodeReachLease(leaseBytes).gwId)
+
+        val packets = cborJson.getJSONArray("packets")
+        for (i in 0 until packets.length()) {
+            val row = packets.getJSONObject(i)
+            val name = row.getString("name")
+            val pkt = MrGramPacket(
+                v = row.getInt("v"),
+                type = PacketType.fromCode(row.getInt("type")),
+                packetId = HexUtils.fromHex(row.getString("packet_id_hex")),
+                msgId = HexUtils.fromHex(row.getString("msg_id_hex")),
+                priority = row.getInt("priority"),
+                hopCount = row.getInt("hop_count"),
+                hopLimit = row.getInt("hop_limit"),
+                createdAt = row.getLong("created_at"),
+                expiresAt = row.getLong("expires_at"),
+                copiesLeft = row.getInt("copies_left"),
+                destTag = HexUtils.fromHex(row.getString("dest_tag_hex")),
+                routeHint = RouteHint.fromCode(row.getInt("route_hint")),
+                powNonce = row.getLong("pow_nonce"),
+                payloadCiphertext = HexUtils.fromHex(row.getString("payload_ciphertext_hex")),
+            )
+            val encoded = CborCodec.encodePacket(pkt)
+            assertEquals("CBOR hex for $name", row.getString("cbor_hex"), HexUtils.toHex(encoded))
+            val decoded = CborCodec.decodePacket(encoded)
+            assertEquals("round-trip for $name", row.getString("cbor_hex"), HexUtils.toHex(CborCodec.encodePacket(decoded)))
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects malformed QR URI prefix`() {
+        CborCodec.decodeQrUri("https://example.com/not-mrgram")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects truncated CBOR packet`() {
+        CborCodec.decodePacket(byteArrayOf(0xA1.toByte(), 0x00))
+    }
+}

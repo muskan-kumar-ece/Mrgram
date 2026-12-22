@@ -1,0 +1,166 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  bytesToHex,
+  deriveChannelTag,
+  deriveDestTag,
+  deriveIdentityFromMnemonic,
+  deriveSharedRendezvousSecret,
+  hexToBytes,
+  openXChaCha20,
+  sealXChaCha20,
+  verifyEd25519,
+} from '../src/protocol/crypto.js';
+import {
+  decodeMrGramPacket,
+  encodeGwBeacon,
+  encodeMrGramPacket,
+  encodePacketAad,
+  encodeQrContact,
+  encodeQrContactUnsigned,
+  encodeQrUri,
+  encodeReachLease,
+  encodeReachLeaseUnsigned,
+} from '../src/protocol/cbor.js';
+
+const vectorsDir = resolve(process.cwd(), '../test-vectors');
+const e2ee = JSON.parse(readFileSync(resolve(vectorsDir, 'e2ee_vectors.json'), 'utf8'));
+const tags = JSON.parse(readFileSync(resolve(vectorsDir, 'tag_rotation_vectors.json'), 'utf8'));
+const cbor = JSON.parse(readFileSync(resolve(vectorsDir, 'cbor_packets.json'), 'utf8'));
+
+describe('MrGram v1 shared test vectors (TypeScript)', () => {
+  it('derives deterministic Alice & Bob identities from BIP-39 mnemonics', () => {
+    const a = deriveIdentityFromMnemonic(e2ee.identities.alice.mnemonic);
+    const b = deriveIdentityFromMnemonic(e2ee.identities.bob.mnemonic);
+    expect(bytesToHex(a.uid)).toBe(e2ee.identities.alice.uid_hex);
+    expect(bytesToHex(a.ed25519Pub)).toBe(e2ee.identities.alice.ed25519_pub_hex);
+    expect(bytesToHex(a.x25519Pub)).toBe(e2ee.identities.alice.x25519_pub_hex);
+    expect(a.fingerprint).toBe(e2ee.identities.alice.fingerprint);
+    expect(bytesToHex(b.uid)).toBe(e2ee.identities.bob.uid_hex);
+    expect(b.fingerprint).toBe(e2ee.identities.bob.fingerprint);
+  });
+
+  it('derives identical shared rendezvous secret symmetrically', () => {
+    const a = deriveIdentityFromMnemonic(e2ee.identities.alice.mnemonic);
+    const b = deriveIdentityFromMnemonic(e2ee.identities.bob.mnemonic);
+    const sAB = deriveSharedRendezvousSecret(a.x25519Priv, b.x25519Pub, a.uid, b.uid);
+    const sBA = deriveSharedRendezvousSecret(b.x25519Priv, a.x25519Pub, b.uid, a.uid);
+    expect(bytesToHex(sAB)).toBe(e2ee.shared_rendezvous_secret_hex);
+    expect(bytesToHex(sBA)).toBe(e2ee.shared_rendezvous_secret_hex);
+  });
+
+  it('seals/opens XChaCha20-Poly1305 with AAD and rejects tampering', () => {
+    const secret = hexToBytes(e2ee.shared_rendezvous_secret_hex);
+    const aad = encodePacketAad({
+      v: 1,
+      type: e2ee.aead.packet_type,
+      msg_id: hexToBytes(e2ee.aead.msg_id_hex),
+      dest_tag: hexToBytes(e2ee.aead.dest_tag_hex),
+      created_at: e2ee.aead.created_at,
+    });
+    expect(bytesToHex(aad)).toBe(e2ee.aead.aad_cbor_hex);
+
+    const sealed = sealXChaCha20(
+      secret,
+      hexToBytes(e2ee.aead.nonce_hex),
+      hexToBytes(e2ee.aead.plaintext_hex),
+      aad,
+    );
+    expect(bytesToHex(sealed)).toBe(e2ee.aead.sealed_blob_hex);
+    expect(bytesToHex(openXChaCha20(secret, sealed, aad))).toBe(e2ee.aead.plaintext_hex);
+
+    const badBlob = new Uint8Array(sealed);
+    badBlob[badBlob.length - 1] ^= 0x01;
+    expect(() => openXChaCha20(secret, badBlob, aad)).toThrow();
+
+    const badAad = new Uint8Array(aad);
+    badAad[badAad.length - 1] ^= 0x01;
+    expect(() => openXChaCha20(secret, sealed, badAad)).toThrow();
+  });
+
+  it('verifies signed QR contact payload and rejects tampered name', () => {
+    const qr = e2ee.qr_contact;
+    const unsigned = {
+      v: qr.v,
+      uid: hexToBytes(qr.uid_hex),
+      name: qr.name,
+      ed25519_pub: hexToBytes(qr.ed25519_pub_hex),
+      x25519_pub: hexToBytes(qr.x25519_pub_hex),
+    };
+    const unsignedBytes = encodeQrContactUnsigned(unsigned);
+    expect(bytesToHex(unsignedBytes)).toBe(qr.unsigned_cbor_hex);
+    expect(verifyEd25519(unsigned.ed25519_pub, unsignedBytes, hexToBytes(qr.sig_hex))).toBe(true);
+
+    const full = { ...unsigned, sig: hexToBytes(qr.sig_hex) };
+    expect(bytesToHex(encodeQrContact(full))).toBe(qr.signed_cbor_hex);
+    expect(encodeQrUri(full)).toBe(qr.uri);
+
+    const tamperedBytes = encodeQrContactUnsigned({ ...unsigned, name: 'Mallory' });
+    expect(verifyEd25519(unsigned.ed25519_pub, tamperedBytes, hexToBytes(qr.sig_hex))).toBe(false);
+  });
+
+  it('matches hourly dest_tag rotation and BLAKE3 channel hashes', () => {
+    const secret = hexToBytes(tags.shared_secret_hex);
+    for (const row of tags.dest_tags) {
+      expect(bytesToHex(deriveDestTag(secret, row.unix_time_sec))).toBe(row.dest_tag_hex);
+    }
+    expect(tags.dest_tags[1].dest_tag_hex).not.toBe(tags.dest_tags[2].dest_tag_hex);
+
+    for (const ch of tags.channel_tags) {
+      expect(bytesToHex(deriveChannelTag(ch.input))).toBe(ch.topic_hash_hex);
+    }
+  });
+
+  it('matches canonical CBOR packet bytes and round-trips cleanly', () => {
+    const g = cbor.gw_beacon_payload;
+    expect(
+      bytesToHex(
+        encodeGwBeacon({
+          gw_id: g.gw_id,
+          seq: g.seq,
+          hop_count: g.hop_count,
+          max_hops: g.max_hops,
+          accepts_files: g.accepts_files,
+          congestion_score: g.congestion_score,
+          ttl_sec: g.ttl_sec,
+        }),
+      ),
+    ).toBe(g.cbor_hex);
+
+    const l = cbor.reach_lease_payload;
+    const leaseUnsigned = {
+      server_routing_token: hexToBytes(l.server_routing_token_hex),
+      gw_id: l.gw_id,
+      hop_distance: l.hop_distance,
+      issued_at: l.issued_at,
+      expires_at: l.expires_at,
+    };
+    expect(bytesToHex(encodeReachLeaseUnsigned(leaseUnsigned))).toBe(l.unsigned_cbor_hex);
+    expect(
+      bytesToHex(encodeReachLease({ ...leaseUnsigned, target_sig: hexToBytes(l.target_sig_hex) })),
+    ).toBe(l.signed_cbor_hex);
+
+    for (const item of cbor.packets) {
+      const encoded = encodeMrGramPacket({
+        v: item.v,
+        type: item.type,
+        packet_id: hexToBytes(item.packet_id_hex),
+        msg_id: hexToBytes(item.msg_id_hex),
+        priority: item.priority,
+        hop_count: item.hop_count,
+        hop_limit: item.hop_limit,
+        created_at: item.created_at,
+        expires_at: item.expires_at,
+        copies_left: item.copies_left,
+        dest_tag: hexToBytes(item.dest_tag_hex),
+        route_hint: item.route_hint,
+        pow_nonce: item.pow_nonce,
+        payload_ciphertext: hexToBytes(item.payload_ciphertext_hex),
+      });
+      expect(bytesToHex(encoded), item.name).toBe(item.cbor_hex);
+      const decoded = decodeMrGramPacket(encoded);
+      expect(bytesToHex(encodeMrGramPacket(decoded)), item.name).toBe(item.cbor_hex);
+    }
+  });
+});

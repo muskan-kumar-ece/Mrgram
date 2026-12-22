@@ -1,0 +1,6 @@
+iam making a project named mrgram, now the main moto is to enable communiacation amoung dvicewithout internet, in remote areas also.
+now the panned architeture is, in a crowd place with multiple device but no internet connection in any of them, in particular area like when any jamers are used, now we use bluetooth to communicte the info.
+a device needs to send any message or a file to a person within or out of that no internet area, we use bluetooth to send message (hop and hop) if nearby, and are connected via bulurtooth directly 0r indorecty, 
+if the destination is far or no direct or incdiretc bluetooth connection is availabpe then it starts searching for internet connected device and once internet deviceo is found the message is sent to  server .
+now if the target is having internet connection then the sever sends the messag directly, but if the target is not having internet then the server doesnt have the exact address or connection to target, targeted device without internet is connected to the nearby device having internet then the servr knows the targeti is connected indirectly through a internet device.
+now this is the plan i have so far, enhace it or add nw features to it and make it even etter and explain it.

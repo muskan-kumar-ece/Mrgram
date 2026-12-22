@@ -1,0 +1,98 @@
+package com.mrgram.data.repo
+
+import com.mrgram.core.crypto.CryptoManager
+import com.mrgram.core.crypto.HexUtils
+import com.mrgram.core.protocol.CborCodec
+import com.mrgram.data.local.dao.ContactDao
+import com.mrgram.data.local.dao.MessageDao
+import com.mrgram.data.local.entities.ContactEntity
+import com.mrgram.data.local.entities.MessageEntity
+import kotlinx.coroutines.flow.Flow
+import javax.inject.Inject
+import javax.inject.Singleton
+
+sealed class QrPairResult {
+    data class Success(val contact: ContactEntity) : QrPairResult()
+    data class Failure(val reason: String) : QrPairResult()
+}
+
+@Singleton
+class ChatRepository @Inject constructor(
+    private val contactDao: ContactDao,
+    private val messageDao: MessageDao,
+    private val identityRepository: IdentityRepository,
+) {
+    fun observeContacts(): Flow<List<ContactEntity>> = contactDao.observeAll()
+
+    fun observeMessages(chatId: String): Flow<List<MessageEntity>> = messageDao.observeForChat(chatId)
+
+    suspend fun getContact(userId: String): ContactEntity? = contactDao.getById(userId)
+
+    /**
+     * Verifies a scanned offline QR URI (Ed25519 signature + UID binding),
+     * derives the symmetric X25519 shared rendezvous secret, and persists the contact
+     * with verified_via_qr = true.
+     */
+    suspend fun pairFromQrUri(
+        qrUri: String,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+    ): QrPairResult {
+        val myIdentity = identityRepository.getIdentity()
+            ?: return QrPairResult.Failure("Create your offline identity first.")
+        val mySecrets = identityRepository.getVaultSecrets()
+            ?: return QrPairResult.Failure("Local private keys unavailable.")
+
+        val payload = try {
+            CborCodec.decodeQrUri(qrUri)
+        } catch (e: Exception) {
+            return QrPairResult.Failure("Invalid MrGram QR code format: ${e.message}")
+        }
+
+        val peerUidHex = HexUtils.toHex(payload.uid)
+        if (peerUidHex == myIdentity.uid) {
+            return QrPairResult.Failure("That is your own QR code.")
+        }
+
+        // Verify UID matches BLAKE3(ed25519_pub)[0..15] to prevent key substitution
+        val expectedUidHex = HexUtils.toHex(CryptoManager.blake3(payload.ed25519Pub, 16))
+        if (peerUidHex != expectedUidHex) {
+            return QrPairResult.Failure("QR identity mismatch — key may be spoofed.")
+        }
+
+        // Verify Ed25519 signature over canonical unsigned QR fields (0..4)
+        val unsigned = CborCodec.encodeQrContactUnsigned(
+            v = payload.v,
+            uid = payload.uid,
+            name = payload.name,
+            ed25519Pub = payload.ed25519Pub,
+            x25519Pub = payload.x25519Pub,
+        )
+        if (!CryptoManager.verifyEd25519(payload.ed25519Pub, unsigned, payload.sig)) {
+            return QrPairResult.Failure("Invalid QR signature — contact rejected.")
+        }
+
+        val sharedSecret = CryptoManager.deriveSharedRendezvousSecret(
+            myX25519Priv = mySecrets.x25519Priv,
+            peerX25519Pub = payload.x25519Pub,
+            myUid = HexUtils.fromHex(myIdentity.uid),
+            peerUid = payload.uid,
+        )
+
+        val entity = ContactEntity(
+            userId = peerUidHex,
+            displayName = payload.name,
+            handle = null,
+            ed25519Pub = HexUtils.toHex(payload.ed25519Pub),
+            x25519Pub = HexUtils.toHex(payload.x25519Pub),
+            sharedRendezvousSecret = HexUtils.toHex(sharedSecret),
+            serverRoutingToken = HexUtils.toHex(CryptoManager.blake3("mrgram-srv-token-v1:".toByteArray() + payload.ed25519Pub, 16)),
+            verifiedViaQr = true,
+            addedAt = nowEpochSec,
+        )
+        contactDao.upsert(entity)
+        return QrPairResult.Success(entity)
+    }
+
+    suspend fun insertMessageIfNew(message: MessageEntity): Boolean =
+        messageDao.insertIgnore(message) != -1L
+}

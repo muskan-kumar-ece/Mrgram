@@ -1,0 +1,1760 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MrGram — Complete UI Screens, Navigation &amp; Process Blueprint</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --card: #f8fafc;
+      --card-2: #eef2f7;
+      --border: #cbd5e1;
+      --card-border: #e2e8f0;
+      --fg: #0f172a;
+      --muted: #475569;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --primary-soft: rgba(37, 99, 235, 0.12);
+      --success: #059669;
+      --success-soft: rgba(5, 150, 105, 0.12);
+      --warning: #d97706;
+      --warning-soft: rgba(217, 119, 6, 0.13);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.12);
+      --cyan: #0891b2;
+      --phone-bezel: #0f172a;
+      --phone-bg: #ffffff;
+      --phone-card: #f1f5f9;
+      --bubble-in: #e2e8f0;
+      --bubble-out: #2563eb;
+      --shadow: 0 14px 36px rgba(15, 23, 42, 0.1);
+    }
+
+    html[data-theme="dark"] {
+      --bg: #090e1a;
+      --surface: #111827;
+      --card: #1a2333;
+      --card-2: #222d42;
+      --border: #334155;
+      --card-border: #273449;
+      --fg: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-fg: #ffffff;
+      --primary-soft: rgba(59, 130, 246, 0.16);
+      --success: #10b981;
+      --success-soft: rgba(16, 185, 129, 0.16);
+      --warning: #f59e0b;
+      --warning-soft: rgba(245, 158, 11, 0.16);
+      --danger: #ef4444;
+      --danger-soft: rgba(239, 68, 68, 0.18);
+      --cyan: #22d3ee;
+      --phone-bezel: #020617;
+      --phone-bg: #0f172a;
+      --phone-card: #1e293b;
+      --bubble-in: #1e293b;
+      --bubble-out: #2563eb;
+      --shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 20px 16px 36px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+    }
+
+    /* Header */
+    .top-header {
+      background: var(--surface);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 16px 20px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 750;
+      letter-spacing: -0.015em;
+    }
+
+    .brand p {
+      margin: 2px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .view-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 8px 13px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .btn:hover {
+      color: var(--fg);
+      border-color: var(--primary);
+    }
+
+    .btn.active {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+      box-shadow: 0 3px 12px rgba(37, 99, 235, 0.28);
+    }
+
+    /* Workspace Layouts */
+    .view-panel { display: none; }
+    .view-panel.active { display: block; }
+
+    .studio-grid {
+      display: grid;
+      grid-template-columns: 280px 380px 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    .panel-title {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin: 0 0 12px;
+    }
+
+    /* Left Screen Sidebar */
+    .screen-group-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin: 14px 0 6px;
+    }
+
+    .screen-group-title:first-of-type { margin-top: 4px; }
+
+    .screen-list-btn {
+      width: 100%;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      margin-bottom: 3px;
+      transition: all 0.14s ease;
+    }
+
+    .screen-list-btn:hover {
+      background: var(--card);
+      border-color: var(--card-border);
+    }
+
+    .screen-list-btn.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+      color: var(--primary);
+      font-weight: 650;
+    }
+
+    .sid-pill {
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--card-2);
+      color: var(--muted);
+      min-width: 32px;
+      text-align: center;
+    }
+
+    .screen-list-btn.active .sid-pill {
+      background: var(--primary);
+      color: var(--primary-fg);
+    }
+
+    .sim-box {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--card-border);
+    }
+
+    .sim-btn {
+      width: 100%;
+      text-align: left;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sim-btn.active {
+      border-color: var(--primary);
+      color: var(--fg);
+      background: var(--primary-soft);
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    /* Phone Frame */
+    .phone-column {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .phone-frame {
+      width: 364px;
+      height: 730px;
+      background: var(--phone-bezel);
+      border-radius: 38px;
+      padding: 12px;
+      box-shadow: 0 22px 50px rgba(2, 6, 23, 0.35);
+      border: 2px solid #334155;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .phone-screen {
+      flex: 1;
+      background: var(--phone-bg);
+      color: var(--fg);
+      border-radius: 28px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    .phone-notch-bar {
+      height: 26px;
+      padding: 6px 18px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+
+    .notch-pill {
+      width: 68px;
+      height: 14px;
+      border-radius: 999px;
+      background: #020617;
+    }
+
+    /* Persistent Global Mesh Header */
+    .global-status-strip {
+      padding: 7px 12px;
+      border-bottom: 1px solid var(--card-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+
+    .net-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 650;
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .net-pill.online { background: var(--success-soft); color: var(--success); border-color: rgba(16, 185, 129, 0.3); }
+    .net-pill.mesh { background: var(--warning-soft); color: var(--warning); border-color: rgba(245, 158, 11, 0.35); }
+    .net-pill.blackout { background: var(--danger-soft); color: var(--danger); border-color: rgba(239, 68, 68, 0.35); }
+
+    .sos-mini-btn {
+      background: var(--danger);
+      color: #fff;
+      border: none;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+      letter-spacing: 0.03em;
+      flex-shrink: 0;
+    }
+
+    .phone-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      position: relative;
+    }
+
+    .phone-body::-webkit-scrollbar { width: 4px; }
+    .phone-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+    /* Bottom Navigation */
+    .phone-bottom-nav {
+      height: 58px;
+      border-top: 1px solid var(--card-border);
+      background: var(--surface);
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      flex-shrink: 0;
+    }
+
+    .nav-tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 10.5px;
+      font-weight: 600;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      cursor: pointer;
+    }
+
+    .nav-tab-btn.active {
+      color: var(--primary);
+      font-weight: 700;
+    }
+
+    .nav-icon { font-size: 16px; line-height: 1; }
+
+    /* Mobile UI Building Blocks */
+    .m-card {
+      background: var(--phone-card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+
+    .m-h2 {
+      margin: 0 0 6px;
+      font-size: 16px;
+      font-weight: 750;
+    }
+
+    .m-sub {
+      margin: 0 0 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .m-input {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--phone-bg);
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 12.5px;
+      margin-bottom: 8px;
+    }
+
+    .m-btn {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: none;
+      background: var(--primary);
+      color: var(--primary-fg);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+    }
+
+    .m-btn.secondary {
+      background: var(--phone-card);
+      color: var(--fg);
+      border: 1px solid var(--border);
+    }
+
+    .m-btn.danger {
+      background: var(--danger);
+      color: #fff;
+    }
+
+    .m-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .m-tag {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      white-space: nowrap;
+    }
+
+    .m-tag.green { background: var(--success-soft); color: var(--success); }
+    .m-tag.amber { background: var(--warning-soft); color: var(--warning); }
+    .m-tag.red { background: var(--danger-soft); color: var(--danger); }
+
+    .chat-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px;
+      border-radius: 12px;
+      background: var(--phone-card);
+      border: 1px solid var(--card-border);
+      margin-bottom: 8px;
+      cursor: pointer;
+      transition: border-color 0.14s;
+    }
+
+    .chat-item:hover { border-color: var(--primary); }
+
+    .avatar {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 800;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .fab-btn {
+      position: sticky;
+      bottom: 6px;
+      margin-left: auto;
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      font-size: 22px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 6px 16px rgba(37, 99, 235, 0.35);
+    }
+
+    .msg-bubble {
+      max-width: 85%;
+      padding: 8px 11px;
+      border-radius: 13px;
+      font-size: 12.5px;
+      margin-bottom: 8px;
+      cursor: pointer;
+      position: relative;
+    }
+
+    .msg-in {
+      background: var(--bubble-in);
+      color: var(--fg);
+      border-bottom-left-radius: 4px;
+      margin-right: auto;
+    }
+
+    .msg-out {
+      background: var(--bubble-out);
+      color: #ffffff;
+      border-bottom-right-radius: 4px;
+      margin-left: auto;
+    }
+
+    .msg-meta {
+      font-size: 10px;
+      opacity: 0.82;
+      margin-top: 3px;
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .chip {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 650;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--phone-bg);
+      color: var(--fg);
+      cursor: pointer;
+      margin: 0 4px 6px 0;
+    }
+
+    .chip.selected {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: #fff;
+    }
+
+    .progress-track {
+      height: 7px;
+      background: var(--card-2);
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 6px 0;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--primary);
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+
+    /* Right Spec Panel */
+    .spec-section {
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--card-border);
+    }
+
+    .spec-section:last-child { border-bottom: none; margin-bottom: 0; }
+
+    .spec-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--primary);
+      margin-bottom: 5px;
+    }
+
+    .spec-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13px;
+      color: var(--fg);
+    }
+
+    .spec-list li { margin-bottom: 4px; }
+
+    .nav-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      margin: 3px 4px 3px 0;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .nav-pill-btn:hover { border-color: var(--primary); color: var(--primary); }
+
+    /* Diagrams View 2 & View 3 */
+    .diagram-card {
+      background: var(--surface);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      margin-bottom: 18px;
+    }
+
+    .diagram-scroll {
+      width: 100%;
+      overflow-x: auto;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+
+    .diagram-svg {
+      width: 100%;
+      min-width: 780px;
+      height: auto;
+      display: block;
+    }
+
+    .svg-node { cursor: pointer; transition: opacity 0.15s; }
+    .svg-node:hover rect { stroke-width: 2.8; }
+
+    .build-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+
+    .step-card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+
+    .step-card h3 {
+      margin: 0 0 6px;
+      font-size: 14px;
+      font-weight: 750;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .step-num {
+      background: var(--primary);
+      color: #fff;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+
+    .step-card p {
+      margin: 0 0 8px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .gate-box {
+      font-size: 12px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: var(--success-soft);
+      color: var(--success);
+      font-weight: 600;
+    }
+
+    @media (max-width: 1120px) {
+      .studio-grid { grid-template-columns: 240px 1fr; }
+      .spec-panel { grid-column: 1 / -1; }
+    }
+
+    @media (max-width: 720px) {
+      .studio-grid { grid-template-columns: 1fr; }
+      .phone-frame { width: 100%; max-width: 364px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="top-header">
+      <div class="brand">
+        <h1>MrGram — Visual Screen Prototype, Navigation &amp; Build Blueprint</h1>
+        <p>Click inside the live phone UI, inspect all 12 screens (S1–S12), or switch to the Navigation &amp; Process Diagrams</p>
+      </div>
+      <div class="view-tabs">
+        <button class="btn view-btn active" data-view="screens" type="button">1. Phone Screens (S1–S12)</button>
+        <button class="btn view-btn" data-view="nav" type="button">2. Navigation Flow Map</button>
+        <button class="btn view-btn" data-view="process" type="button">3. Runtime Process &amp; Build Order</button>
+        <button id="theme-toggle" class="btn" type="button">Dark Mode</button>
+      </div>
+    </header>
+
+    <!-- VIEW 1: INTERACTIVE PHONE SCREENS -->
+    <section id="view-screens" class="view-panel active">
+      <div class="studio-grid">
+        <!-- Left Screen Picker + Network State Simulator -->
+        <aside class="panel">
+          <h2 class="panel-title">All 12 App Screens</h2>
+
+          <div class="screen-group-title">Onboarding (First Launch)</div>
+          <button class="screen-list-btn" data-screen="S1"><span class="sid-pill">S1</span>Welcome &amp; Offline ID</button>
+          <button class="screen-list-btn" data-screen="S2"><span class="sid-pill">S2</span>Permissions &amp; Battery</button>
+          <button class="screen-list-btn" data-screen="S3"><span class="sid-pill">S3</span>Mode Preset Picker</button>
+
+          <div class="screen-group-title">Main 4-Tab Shell</div>
+          <button class="screen-list-btn active" data-screen="S4"><span class="sid-pill">S4</span>Chats (Home Tab)</button>
+          <button class="screen-list-btn" data-screen="S5"><span class="sid-pill">S5</span>Crowd Channels</button>
+          <button class="screen-list-btn" data-screen="S6"><span class="sid-pill">S6</span>Mesh Radar &amp; Bridge</button>
+          <button class="screen-list-btn" data-screen="S7"><span class="sid-pill">S7</span>Settings &amp; Keys</button>
+
+          <div class="screen-group-title">Chats, Modals &amp; Utilities</div>
+          <button class="screen-list-btn" data-screen="S8"><span class="sid-pill">S8</span>Chat / Channel View</button>
+          <button class="screen-list-btn" data-screen="S9"><span class="sid-pill">S9</span>QR / Add Contact</button>
+          <button class="screen-list-btn" data-screen="S10"><span class="sid-pill">S10</span>SOS Flare Emergency</button>
+          <button class="screen-list-btn" data-screen="S11"><span class="sid-pill">S11</span>Route Trace &amp; Chunks</button>
+          <button class="screen-list-btn" data-screen="S12"><span class="sid-pill">S12</span>LoRa Hardware Setup</button>
+
+          <div class="sim-box">
+            <h2 class="panel-title">Simulate Radio Environment</h2>
+            <button class="sim-btn" data-net="online"><span class="dot" style="background: var(--success);"></span>Online + Mesh (5 peers)</button>
+            <button class="sim-btn active" data-net="mesh"><span class="dot" style="background: var(--warning);"></span>Offline Mesh + Bridge (2 hops)</button>
+            <button class="sim-btn" data-net="blackout"><span class="dot" style="background: var(--danger);"></span>Total Blackout (DTN Carrier)</button>
+          </div>
+        </aside>
+
+        <!-- Center Interactive Phone -->
+        <div class="phone-column">
+          <div class="phone-frame">
+            <div class="phone-screen">
+              <div class="phone-notch-bar">
+                <span>11:30</span>
+                <div class="notch-pill"></div>
+                <span id="phone-signal-label">BT Mesh</span>
+              </div>
+
+              <!-- Global Top Status Strip (Shown on Main Shell & Detail views) -->
+              <div id="global-strip" class="global-status-strip">
+                <span id="global-net-pill" class="net-pill mesh">● Offline Mesh · Bridge 2 hops</span>
+                <button id="global-sos-btn" class="sos-mini-btn" type="button" title="Open SOS Flare (Hold 1.5s in real app)">SOS</button>
+              </div>
+
+              <!-- Dynamic Screen Body -->
+              <div id="phone-body" class="phone-body"></div>
+
+              <!-- Bottom 4-Tab Nav (Visible on S4-S7) -->
+              <nav id="phone-nav" class="phone-bottom-nav" aria-label="Bottom Navigation">
+                <button class="nav-tab-btn" data-tab="S4" type="button"><span class="nav-icon">💬</span>Chats</button>
+                <button class="nav-tab-btn" data-tab="S5" type="button"><span class="nav-icon">#</span>Channels</button>
+                <button class="nav-tab-btn" data-tab="S6" type="button"><span class="nav-icon">📡</span>Radar</button>
+                <button class="nav-tab-btn" data-tab="S7" type="button"><span class="nav-icon">⚙</span>Settings</button>
+              </nav>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Engineering Spec Panel -->
+        <aside class="panel spec-panel">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+            <h2 id="spec-title" style="margin:0;font-size:17px;font-weight:750;">S4: Chats (Home Tab)</h2>
+            <span id="spec-phase" class="m-tag">Step 2 MVP</span>
+          </div>
+          <p id="spec-purpose" style="margin:0 0 14px;font-size:13px;color:var(--muted);"></p>
+
+          <div class="spec-section">
+            <div class="spec-label">UI Elements &amp; States</div>
+            <ul id="spec-elements" class="spec-list"></ul>
+          </div>
+
+          <div class="spec-section">
+            <div class="spec-label">Backend / MeshDaemon Hooks</div>
+            <ul id="spec-hooks" class="spec-list"></ul>
+          </div>
+
+          <div class="spec-section">
+            <div class="spec-label">Connected Screens (Click to Jump)</div>
+            <div id="spec-links"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- VIEW 2: SCREEN NAVIGATION DIAGRAM -->
+    <section id="view-nav" class="view-panel">
+      <div class="diagram-card">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+          <div>
+            <h2 style="margin:0;font-size:17px;">Complete Screen Navigation Flow (Click Any Screen Node to Preview)</h2>
+            <p style="margin:2px 0 0;font-size:13px;color:var(--muted);">Covers Launch Gate, 3-Step Offline Onboarding, 4-Tab Main Shell, Global SOS Override, and Detail Sheets</p>
+          </div>
+        </div>
+
+        <div class="diagram-scroll">
+          <svg class="diagram-svg" viewBox="0 0 940 410" aria-label="MrGram Screen Navigation Flowchart">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+              </marker>
+              <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--danger)" />
+              </marker>
+            </defs>
+
+            <!-- Zones -->
+            <rect x="12" y="14" width="310" height="382" rx="14" fill="var(--warning)" fill-opacity="0.06" stroke="var(--warning)" stroke-opacity="0.35" stroke-dasharray="4 4" />
+            <text x="26" y="34" font-size="12" font-weight="700" fill="var(--warning)">1. Launch &amp; Offline Onboarding</text>
+
+            <rect x="344" y="14" width="265" height="382" rx="14" fill="var(--primary)" fill-opacity="0.06" stroke="var(--primary)" stroke-opacity="0.35" stroke-dasharray="4 4" />
+            <text x="358" y="34" font-size="12" font-weight="700" fill="var(--primary)">2. Main 4-Tab Shell</text>
+
+            <rect x="630" y="14" width="298" height="382" rx="14" fill="var(--success)" fill-opacity="0.06" stroke="var(--success)" stroke-opacity="0.35" stroke-dasharray="4 4" />
+            <text x="644" y="34" font-size="12" font-weight="700" fill="var(--success)">3. Chat, SOS &amp; Utility Modals</text>
+
+            <!-- Arrows -->
+            <path d="M 85 96 L 85 124" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+            <path d="M 140 148 L 175 76" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+            <text x="148" y="102" font-size="11" fill="var(--muted)">New User</text>
+            <path d="M 84 172 L 84 286 L 336 286 L 336 140 L 364 140" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+            <text x="210" y="278" text-anchor="middle" font-size="11" fill="var(--muted)">Returning User</text>
+
+            <path d="M 244 98 L 244 128" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+            <path d="M 244 176 L 244 206" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+            <path d="M 308 230 L 364 150" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+
+            <!-- Shell to Modals -->
+            <path d="M 588 72 L 650 68" stroke="var(--danger)" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arrow-red)" fill="none" />
+            <text x="596" y="61" font-size="11" font-weight="700" fill="var(--danger)">Hold 1.5s</text>
+
+            <path d="M 588 138 L 650 138" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+            <path d="M 588 152 L 650 205" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+            <path d="M 588 214 L 650 214" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+            <path d="M 764 236 L 764 264" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+            <path d="M 588 345 L 650 350" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow)" fill="none" />
+            <path d="M 588 332 L 620 332 L 620 150 L 650 150" stroke="var(--primary)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow)" fill="none" />
+
+            <!-- Launch & Gate -->
+            <g>
+              <rect x="28" y="54" width="112" height="42" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="2" />
+              <text x="84" y="79" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">App Launch</text>
+
+              <rect x="28" y="126" width="112" height="46" rx="10" fill="var(--surface)" stroke="var(--warning)" stroke-width="2" />
+              <text x="84" y="147" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">Identity Exists?</text>
+              <text x="84" y="162" text-anchor="middle" font-size="11" fill="var(--muted)">Keystore Check</text>
+            </g>
+
+            <!-- S1-S3 -->
+            <g class="svg-node" data-jump="S1">
+              <rect x="180" y="52" width="128" height="46" rx="10" fill="var(--surface)" stroke="var(--warning)" stroke-width="2" />
+              <text x="244" y="73" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">S1: Welcome &amp; ID</text>
+              <text x="244" y="88" text-anchor="middle" font-size="11" fill="var(--muted)">Offline Keygen</text>
+            </g>
+            <g class="svg-node" data-jump="S2">
+              <rect x="180" y="130" width="128" height="46" rx="10" fill="var(--surface)" stroke="var(--warning)" stroke-width="2" />
+              <text x="244" y="151" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">S2: Permissions</text>
+              <text x="244" y="166" text-anchor="middle" font-size="11" fill="var(--muted)">BT + Battery Exempt</text>
+            </g>
+            <g class="svg-node" data-jump="S3">
+              <rect x="180" y="208" width="128" height="46" rx="10" fill="var(--surface)" stroke="var(--warning)" stroke-width="2" />
+              <text x="244" y="229" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">S3: Mode Preset</text>
+              <text x="244" y="244" text-anchor="middle" font-size="11" fill="var(--muted)">Bridge vs Strict</text>
+            </g>
+
+            <!-- Shell S4-S7 -->
+            <g class="svg-node" data-jump="S10">
+              <rect x="366" y="50" width="222" height="40" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="2" />
+              <text x="477" y="74" text-anchor="middle" font-size="12" font-weight="700" fill="var(--danger)">Top Bar: Status Pill + SOS</text>
+            </g>
+            <g class="svg-node" data-jump="S4">
+              <rect x="366" y="114" width="222" height="50" rx="10" fill="var(--surface)" stroke="var(--primary)" stroke-width="2" />
+              <text x="477" y="136" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--fg)">S4: Chats (Home Tab)</text>
+              <text x="477" y="152" text-anchor="middle" font-size="11" fill="var(--muted)">Reachability Tags + FAB (+)</text>
+            </g>
+            <g class="svg-node" data-jump="S5">
+              <rect x="366" y="180" width="222" height="50" rx="10" fill="var(--surface)" stroke="var(--primary)" stroke-width="2" />
+              <text x="477" y="202" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--fg)">S5: Crowd Channels</text>
+              <text x="477" y="218" text-anchor="middle" font-size="11" fill="var(--muted)">Local #topics (1-4 hops)</text>
+            </g>
+            <g class="svg-node" data-jump="S6">
+              <rect x="366" y="246" width="222" height="50" rx="10" fill="var(--surface)" stroke="var(--primary)" stroke-width="2" />
+              <text x="477" y="268" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--fg)">S6: Mesh Radar &amp; Bridge</text>
+              <text x="477" y="284" text-anchor="middle" font-size="11" fill="var(--muted)">Peer Rings, Quotas, DTN Stats</text>
+            </g>
+            <g class="svg-node" data-jump="S7">
+              <rect x="366" y="312" width="222" height="50" rx="10" fill="var(--surface)" stroke="var(--primary)" stroke-width="2" />
+              <text x="477" y="334" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--fg)">S7: Settings &amp; Keys</text>
+              <text x="477" y="350" text-anchor="middle" font-size="11" fill="var(--muted)">Pre-Trip Sync, Coded PHY</text>
+            </g>
+
+            <!-- Modals S8-S12 -->
+            <g class="svg-node" data-jump="S10">
+              <rect x="652" y="48" width="252" height="46" rx="10" fill="var(--surface)" stroke="var(--danger)" stroke-width="2" />
+              <text x="778" y="69" text-anchor="middle" font-size="12" font-weight="700" fill="var(--danger)">S10: SOS Flare &amp; Feed</text>
+              <text x="778" y="84" text-anchor="middle" font-size="11" fill="var(--muted)">Priority 0 + GPS + Battery</text>
+            </g>
+            <g class="svg-node" data-jump="S9">
+              <rect x="652" y="114" width="252" height="48" rx="10" fill="var(--surface)" stroke="var(--success)" stroke-width="2" />
+              <text x="778" y="136" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">S9: QR / Add Contact</text>
+              <text x="778" y="151" text-anchor="middle" font-size="11" fill="var(--muted)">Offline E2EE Key Exchange</text>
+            </g>
+            <g class="svg-node" data-jump="S8">
+              <rect x="652" y="186" width="252" height="50" rx="10" fill="var(--surface)" stroke="var(--success)" stroke-width="2" />
+              <text x="778" y="208" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">S8: Chat / Channel View</text>
+              <text x="778" y="224" text-anchor="middle" font-size="11" fill="var(--muted)">5-Stage Ticks, Files, Opus</text>
+            </g>
+            <g class="svg-node" data-jump="S11">
+              <rect x="652" y="266" width="252" height="46" rx="10" fill="var(--surface)" stroke="var(--success)" stroke-width="2" />
+              <text x="778" y="287" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">S11: Route Trace Sheet</text>
+              <text x="778" y="302" text-anchor="middle" font-size="11" fill="var(--muted)">Hop Timeline + Chunk Resume</text>
+            </g>
+            <g class="svg-node" data-jump="S12">
+              <rect x="652" y="330" width="252" height="46" rx="10" fill="var(--surface)" stroke="var(--cyan)" stroke-width="2" />
+              <text x="778" y="351" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">S12: LoRa Hardware Setup</text>
+              <text x="778" y="366" text-anchor="middle" font-size="11" fill="var(--muted)">Optional Sub-GHz USB/BLE</text>
+            </g>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: ARCHITECTURE PROCESS & BUILD ORDER -->
+    <section id="view-process" class="view-panel">
+      <div class="diagram-card">
+        <h2 style="margin:0 0 4px;font-size:17px;">Runtime Architecture Process (Android MeshDaemonService + Cloud Relay)</h2>
+        <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">UI never accesses Bluetooth or WebSockets directly; 5 worker loops inside the Foreground Service coordinate via Room SQLite.</p>
+
+        <div class="diagram-scroll">
+          <svg class="diagram-svg" viewBox="0 0 940 285" aria-label="MrGram Runtime Architecture">
+            <defs>
+              <marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+              </marker>
+            </defs>
+
+            <!-- UI & Repo -->
+            <rect x="14" y="20" width="180" height="244" rx="12" fill="var(--primary)" fill-opacity="0.06" stroke="var(--primary)" stroke-opacity="0.35" />
+            <text x="104" y="42" text-anchor="middle" font-size="12" font-weight="700" fill="var(--primary)">App Presentation</text>
+            <rect x="30" y="64" width="148" height="58" rx="9" fill="var(--surface)" stroke="var(--primary)" stroke-width="2" />
+            <text x="104" y="89" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">Compose UI</text>
+            <text x="104" y="106" text-anchor="middle" font-size="11" fill="var(--muted)">Screens S1 - S12</text>
+
+            <rect x="30" y="156" width="148" height="64" rx="9" fill="var(--surface)" stroke="var(--border)" stroke-width="2" />
+            <text x="104" y="182" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">Repository Layer</text>
+            <text x="104" y="199" text-anchor="middle" font-size="11" fill="var(--muted)">StateFlow &amp; Commands</text>
+
+            <!-- Daemon -->
+            <rect x="218" y="14" width="466" height="256" rx="14" fill="var(--warning)" fill-opacity="0.06" stroke="var(--warning)" stroke-opacity="0.45" />
+            <text x="451" y="36" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--warning)">MeshDaemonService (Android Foreground Service)</text>
+
+            <rect x="234" y="52" width="138" height="54" rx="8" fill="var(--surface)" stroke="var(--warning)" stroke-width="1.8" />
+            <text x="303" y="74" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--fg)">1. BLE Scan / Ad</text>
+            <text x="303" y="91" text-anchor="middle" font-size="10.5" fill="var(--muted)">UUID Filter + RSSI</text>
+
+            <rect x="384" y="52" width="138" height="54" rx="8" fill="var(--surface)" stroke="var(--warning)" stroke-width="1.8" />
+            <text x="453" y="74" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--fg)">2. Beacon &amp; Lease</text>
+            <text x="453" y="91" text-anchor="middle" font-size="10.5" fill="var(--muted)">30s GW / 3m Lease</text>
+
+            <rect x="534" y="52" width="136" height="54" rx="8" fill="var(--surface)" stroke="var(--warning)" stroke-width="1.8" />
+            <text x="602" y="74" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--fg)">3. Outbound Router</text>
+            <text x="602" y="91" text-anchor="middle" font-size="10.5" fill="var(--muted)">SOS &gt; Text &gt; Files</text>
+
+            <rect x="234" y="122" width="138" height="54" rx="8" fill="var(--surface)" stroke="var(--warning)" stroke-width="1.8" />
+            <text x="303" y="144" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--fg)">4. DTN Bloom Sync</text>
+            <text x="303" y="161" text-anchor="middle" font-size="10.5" fill="var(--muted)">Spray-and-Wait (3)</text>
+
+            <rect x="384" y="122" width="138" height="54" rx="8" fill="var(--surface)" stroke="var(--warning)" stroke-width="1.8" />
+            <text x="453" y="144" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--fg)">5. Net Watcher</text>
+            <text x="453" y="161" text-anchor="middle" font-size="10.5" fill="var(--muted)">Auto-Flush on 4G/WiFi</text>
+
+            <rect x="534" y="122" width="136" height="54" rx="8" fill="var(--surface)" stroke="var(--cyan)" stroke-width="1.8" />
+            <text x="602" y="144" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--fg)">File Pipe</text>
+            <text x="602" y="161" text-anchor="middle" font-size="10.5" fill="var(--muted)">BLE -&gt; Wi-Fi Direct</text>
+
+            <rect x="234" y="196" width="436" height="56" rx="10" fill="var(--surface)" stroke="var(--primary)" stroke-width="2" />
+            <text x="452" y="219" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">Room SQLite + Android Keystore + Tink/Lazysodium E2EE</text>
+            <text x="452" y="237" text-anchor="middle" font-size="11" fill="var(--muted)">contacts | messages | neighbor_routes | gateway_table | seen_packets | dtn_outbox | file_transfers</text>
+
+            <!-- Cloud Server -->
+            <rect x="708" y="20" width="218" height="244" rx="12" fill="var(--success)" fill-opacity="0.06" stroke="var(--success)" stroke-opacity="0.4" />
+            <text x="817" y="42" text-anchor="middle" font-size="12" font-weight="700" fill="var(--success)">Cloud Relay Server</text>
+
+            <rect x="726" y="60" width="182" height="52" rx="8" fill="var(--surface)" stroke="var(--success)" stroke-width="1.8" />
+            <text x="817" y="83" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">Fastify + WSS Gateway</text>
+            <text x="817" y="99" text-anchor="middle" font-size="11" fill="var(--muted)">Online &amp; Bridge Sockets</text>
+
+            <rect x="726" y="128" width="182" height="52" rx="8" fill="var(--surface)" stroke="var(--success)" stroke-width="1.8" />
+            <text x="817" y="151" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">Redis Lease Store</text>
+            <text x="817" y="167" text-anchor="middle" font-size="11" fill="var(--muted)">TTL 10m Top-2 Bridges</text>
+
+            <rect x="726" y="196" width="182" height="52" rx="8" fill="var(--surface)" stroke="var(--success)" stroke-width="1.8" />
+            <text x="817" y="219" text-anchor="middle" font-size="12" font-weight="700" fill="var(--fg)">Postgres Mailbox + FCM</text>
+            <text x="817" y="235" text-anchor="middle" font-size="11" fill="var(--muted)">Opaque E2EE Queue</text>
+
+            <!-- Connectors -->
+            <path d="M 104 122 L 104 156" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow2)" fill="none" />
+            <path d="M 178 190 L 234 220" stroke="var(--primary)" stroke-width="2" marker-end="url(#arrow2)" fill="none" />
+            <path d="M 670 86 L 726 86" stroke="var(--success)" stroke-width="2" marker-end="url(#arrow2)" fill="none" />
+            <path d="M 817 112 L 817 128" stroke="var(--success)" stroke-width="1.8" marker-end="url(#arrow2)" fill="none" />
+            <path d="M 817 180 L 817 196" stroke="var(--success)" stroke-width="1.8" marker-end="url(#arrow2)" fill="none" />
+          </svg>
+        </div>
+      </div>
+
+      <div class="diagram-card">
+        <h2 style="margin:0 0 4px;font-size:17px;">Exact 8-Step Build Order (With Mandatory Test Gates)</h2>
+        <p style="margin:0;font-size:13px;color:var(--muted);">Never skip ahead until the current step's real-device test gate passes.</p>
+
+        <div class="build-grid">
+          <div class="step-card">
+            <h3><span class="step-num">Step 1</span> Crypto, SQLite &amp; Onboarding</h3>
+            <p>Kotlin + Compose shell, Room tables, Ed25519/X25519/XChaCha20 crypto, CBOR serializer, S1–S3 + S9 QR pairing.</p>
+            <div class="gate-box">Gate: 2 Airplane-Mode phones scan QR and pass local encrypt/decrypt tests.</div>
+          </div>
+          <div class="step-card">
+            <h3><span class="step-num">Step 2</span> Foreground Service &amp; 1-Hop BLE</h3>
+            <p>MeshDaemonService, BLE advertiser + UUID scan filter, GATT Server/Client, seen_packets cache, S4, S8, S6 peer list.</p>
+            <div class="gate-box">Gate: 2 offline phones discover within 5s &amp; exchange encrypted texts.</div>
+          </div>
+          <div class="step-card">
+            <h3><span class="step-num">Step 3</span> Multi-Hop, Crowd Channels &amp; SOS</h3>
+            <p>neighbor_routes table, hop_limit TTL, per-peer rate limiters, S5 #channels, S10 SOS Flare Priority 0.</p>
+            <div class="gate-box">Gate: Line A—B—C (A &amp; C out of range) relays chats &amp; SOS with 0 loops.</div>
+          </div>
+          <div class="step-card">
+            <h3><span class="step-num">Step 4</span> Cloud Relay &amp; Single Bridge</h3>
+            <p>Fastify + WSS server, Postgres mailbox, FCM, GW_BEACON gradient beacons, S6 Bridge Mode MB/battery quotas.</p>
+            <div class="gate-box">Gate: Offline A -> B -> Bridge C -> Server -> Online D + ACK back.</div>
+          </div>
+          <div class="step-card">
+            <h3><span class="step-num">Step 5</span> Dual-Bridge Reachability Leases</h3>
+            <p>Redis TTL Lease DB, periodic REACH_LEASE upstream emission, Server BRIDGE_DELIVER push, S11 Route Trace.</p>
+            <div class="gate-box">Gate: Offline Zone A -> Bridge 1 -> Server -> Bridge 2 -> Offline Zone B.</div>
+          </div>
+          <div class="step-card">
+            <h3><span class="step-num">Step 6</span> Total Blackout DTN Mule Mode</h3>
+            <p>dtn_outbox persistence, BLOOM_REQ/RES sync, Spray-and-Wait (copies_left=3), ConnectivityManager auto-flush.</p>
+            <div class="gate-box">Gate: Passing carrier grabs bundle offline, leaves zone, auto-uploads on Wi-Fi.</div>
+          </div>
+          <div class="step-card">
+            <h3><span class="step-num">Step 7</span> Wi-Fi Direct Files &amp; Opus Voice</h3>
+            <p>BLE offer -> Nearby/Wi-Fi Direct upgrade, 32 KB SHA-256 chunks, bitmap resume, WebP thumbnails, 5s Opus clips.</p>
+            <div class="gate-box">Gate: 5 MB photo disconnects mid-way, reconnects &amp; resumes cleanly.</div>
+          </div>
+          <div class="step-card">
+            <h3><span class="step-num">Step 8</span> Coded PHY, PoW &amp; LoRa Plugin</h3>
+            <p>BLE 5.0 Coded PHY Long-Range, Hashcash PoW on public floods, S7 Pre-Trip Sync, S12 LoRa USB/BLE adapter.</p>
+            <div class="gate-box">Gate: 8h Foreground battery test passes; spam flood dropped cleanly.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const STATE = {
+      screen: "S4",
+      net: "mesh", // online | mesh | blackout
+      activeChat: "Priya Sharma",
+      activeIsChannel: false,
+      bridgeMode: "SOS + Text",
+      dailyCapMb: 25,
+      batteryFloor: 25,
+      chunkPercent: 75,
+      sosTag: "Medical",
+      qrTab: "scan",
+      loraBand: "IN865",
+      preSynced: false,
+      messages: [
+        { id: "m1", from: "them", text: "Cell towers are completely dead near Gate 4. Are you inside?", time: "10:12", status: "Delivered", trace: "Priya → 2 BT hops → You" },
+        { id: "m2", from: "me", text: "Yes, by the north food court! Sending our pin now.", time: "10:13", status: "Delivered", trace: "You → Bridge G1 → Server → Bridge G2 → Priya" },
+        { id: "m3", from: "me", type: "file", fileName: "gate_map_thumb.webp", size: "1.4 MB", preview: "42 KB preview delivered", time: "10:14", status: "At Bridge", trace: "You → Relay 1 → Bridge G1 (Wi-Fi Direct)" },
+        { id: "m4", from: "them", type: "voice", dur: "0:05", size: "9 KB Opus", time: "10:15", status: "Delivered", trace: "Priya → 1 BT hop → You" }
+      ]
+    };
+
+    const SPECS = {
+      S1: {
+        title: "S1: Welcome & Offline Identity",
+        phase: "Step 1 MVP",
+        purpose: "Generates Ed25519 + X25519 cryptographic identity locally in 5 seconds with zero internet required.",
+        elements: [
+          "Display Name input & optional phone/handle for cloud lookup",
+          "Auto-generated 256-bit key fingerprint preview card",
+          "'Create Offline Identity' primary CTA + 'Restore 12-Word Phrase'"
+        ],
+        hooks: [
+          "Generates Ed25519 signing + X25519 encryption keypairs in Android Keystore",
+          "Persists local profile in Room SQLite; zero network calls needed"
+        ],
+        links: ["S2"]
+      },
+      S2: {
+        title: "S2: Permissions & Battery Wizard",
+        phase: "Step 1 MVP",
+        purpose: "Ensures Android grants Nearby Bluetooth, Wi-Fi P2P discovery, and Battery Exemption so background mesh never stalls.",
+        elements: [
+          "4 interactive status cards (BLE Scan/Adv, Nearby Wi-Fi, Notifications, Battery Optimization)",
+          "Plain-language privacy explanation ('Location permission is only for BLE hardware scan')"
+        ],
+        hooks: [
+          "Requests Android 12+ BLUETOOTH_SCAN, BLUETOOTH_ADVERTISE, BLUETOOTH_CONNECT, NEARBY_WIFI_DEVICES",
+          "Checks PowerManager.isIgnoringBatteryOptimizations()"
+        ],
+        links: ["S1", "S3"]
+      },
+      S3: {
+        title: "S3: Mode Preset Picker",
+        phase: "Step 1 MVP",
+        purpose: "Sets default volunteer internet-bridging behavior before entering the main chat shell.",
+        elements: [
+          "Standard Mesh + Bridge Card (25 MB/day cap, pauses <25% battery)",
+          "Strict Offline / Privacy Card (Relays only my chats & SOS)"
+        ],
+        hooks: [
+          "Writes initial BridgeConfig to Room settings",
+          "Starts MeshDaemonService Foreground Service immediately"
+        ],
+        links: ["S2", "S4"]
+      },
+      S4: {
+        title: "S4: Chats (Home Tab)",
+        phase: "Step 2 MVP",
+        purpose: "Primary 1-on-1 encrypted chat inbox showing live offline/online reachability for every contact.",
+        elements: [
+          "Persistent global top strip (network status + 1.5s Hold-to-SOS)",
+          "Pinned Nearby SOS alert banner when emergency flares arrive",
+          "Chat rows with QR-Verified badge and live path tag ('Online', '2 BT hops', 'DTN Queued')",
+          "Floating '+' FAB for adding contacts via offline QR"
+        ],
+        hooks: [
+          "Subscribes to Room Flow<List<ChatSummary>> + neighbor_routes hop estimates",
+          "Computes reachable status badge per contact in real time"
+        ],
+        links: ["S8", "S9", "S10", "S5", "S6", "S7"]
+      },
+      S5: {
+        title: "S5: Crowd Channels",
+        phase: "Step 3 Mesh",
+        purpose: "Serverless local geo-fenced rooms (#main-stage, #medical-tent) scoped by hop radius—works with zero contacts.",
+        elements: [
+          "Discovered active nearby #channels with hop distance & recent count",
+          "Quick 'Join / Create #channel' input (locally hashes topic into dest_tag)",
+          "Configurable Hop Radius slider (1–4 hops)"
+        ],
+        hooks: [
+          "Subscribes dest_tag = BLAKE3('chan:' + topic.lowercase())",
+          "Applies lightweight Hashcash PoW on outbound channel broadcasts"
+        ],
+        links: ["S8", "S4", "S6", "S10"]
+      },
+      S6: {
+        title: "S6: Mesh Radar & Bridge Dashboard",
+        phase: "Step 2–4",
+        purpose: "Builds user trust by visualizing live nearby peers, Bridge quotas, and DTN carrier bundles.",
+        elements: [
+          "Live Radar rings showing Direct Peers, 2-hop Peers, and Nearest Bridge",
+          "Volunteer Bridge Mode controls (Off / SOS+Text / Full, MB Cap, Battery Floor)",
+          "DTN Outbox count & 'Helped Deliver X Messages' stats"
+        ],
+        hooks: [
+          "Reads live nearby_peers, gateway_table, and dtn_outbox counts from MeshDaemonService",
+          "Updates Bridge policy live without restarting Foreground Service"
+        ],
+        links: ["S4", "S5", "S7", "S10"]
+      },
+      S7: {
+        title: "S7: Settings & Keys",
+        phase: "Step 1–8",
+        purpose: "Identity backup, Pre-Trip Offline Sync, and radio tuning (Coded PHY, Wi-Fi Direct, LoRa).",
+        elements: [
+          "My QR Identity shortcut + 12-word recovery backup",
+          "Pre-Trip Offline Sync button (caches friend keys & rotating tags before travel)",
+          "Radio toggles: BLE 5.0 Coded PHY Long-Range, Auto Wi-Fi Direct, LoRa Setup"
+        ],
+        hooks: [
+          "Pre-Trip Sync downloads contact X25519 keys & rendezvous secrets from Server",
+          "Toggles PHY_LE_CODED preference in BLE Advertiser/Scanner"
+        ],
+        links: ["S9", "S12", "S6", "S4"]
+      },
+      S8: {
+        title: "S8: Chat / Channel Conversation",
+        phase: "Step 2–7",
+        purpose: "Unified chat thread supporting text, 5-stage receipts, compressed photo previews, 5s Opus voice, and map pins.",
+        elements: [
+          "Live connection pill in header ('2 BT hops', 'Via Bridge G2', 'Blackout Queue')",
+          "5-stage status icons; tapping any bubble opens S11 Route Trace",
+          "Thumbnail-first image card + 5s Opus voice player + Send Location Pin"
+        ],
+        hooks: [
+          "Enqueues E2EE MRGRAM_PKT into Outbound Priority Queue (Loop 3)",
+          "Triggers FileTransferManager BLE->Wi-Fi Direct upgrade for media > 32 KB"
+        ],
+        links: ["S4", "S5", "S11", "S10"]
+      },
+      S9: {
+        title: "S9: Add Contact / QR Handshake",
+        phase: "Step 1 MVP",
+        purpose: "Establishes cryptographically verified E2EE friendships face-to-face with zero internet.",
+        elements: [
+          "Scan Friend's QR tab (camera scanner)",
+          "My QR Code tab (encodes user_id + Ed25519 + X25519 + shared secret)",
+          "Find Online tab (handle search when internet is available)"
+        ],
+        hooks: [
+          "Parses CBOR QR payload, derives shared_rendezvous_secret via X25519 ECDH",
+          "Marks contact verified_via_qr = true in Room"
+        ],
+        links: ["S4", "S8", "S7"]
+      },
+      S10: {
+        title: "S10: SOS Flare Emergency Modal",
+        phase: "Step 3 Mesh",
+        purpose: "One-tap Priority-0 emergency broadcast carrying GPS + battery + medical tag to all reachable peers & bridges.",
+        elements: [
+          "Condition chips: Medical, Trapped, Lost, Safe",
+          "Auto-attached GPS coordinates & battery level",
+          "Hold-to-Broadcast trigger + live feed of received nearby SOS flares"
+        ],
+        hooks: [
+          "Emits priority=0 SOS_FLARE (hop_limit=10, bypasses rate limiters)",
+          "Simultaneously floods mesh, uploads via all Bridges, and writes to DTN outbox"
+        ],
+        links: ["S4", "S6"]
+      },
+      S11: {
+        title: "S11: Route Trace & Transfer Sheet",
+        phase: "Step 5–7",
+        purpose: "Transparent delivery timeline and resumable Wi-Fi Direct chunk inspector for any message or file.",
+        elements: [
+          "Hop-by-hop delivery timeline (Queued -> BT Relay -> Bridge -> Server -> Delivered)",
+          "DTN copies_left counter",
+          "SHA-256 chunk progress bar with Resume button"
+        ],
+        hooks: [
+          "Reads messages.route_trace JSON + file_transfers.received_bitmap",
+          "Can trigger manual retry or DTN copy boost"
+        ],
+        links: ["S8"]
+      },
+      S12: {
+        title: "S12: LoRa Hardware Setup Sheet",
+        phase: "Step 8 Resilience",
+        purpose: "Pairs an external USB-OTG or BLE LoRa transceiver for multi-km wilderness reach when 2.4 GHz is jammed.",
+        elements: [
+          "USB / BLE device scanner for ESP32/SX1262 LoRa boards",
+          "Regional sub-GHz band selector (IN865, EU868, US915)",
+          "Range ping test card"
+        ],
+        hooks: [
+          "Registers LoRaTransport into Layer 1 TransportManager",
+          "Routes SOS & short <200B texts over sub-GHz when BLE/Wi-Fi fail"
+        ],
+        links: ["S7"]
+      }
+    };
+
+    const NET_CONFIG = {
+      online: {
+        pillClass: "online",
+        pillText: "● Online + Mesh (5 peers)",
+        signal: "4G + BT",
+        badge: "Online"
+      },
+      mesh: {
+        pillClass: "mesh",
+        pillText: "● Offline Mesh · Bridge 2 hops",
+        signal: "BT Mesh",
+        badge: "2 BT hops"
+      },
+      blackout: {
+        pillClass: "blackout",
+        pillText: "● Blackout DTN · Carrying 3",
+        signal: "No Signal",
+        badge: "DTN Queued"
+      }
+    };
+
+    function setScreen(id) {
+      STATE.screen = id;
+      renderAll();
+    }
+
+    function renderAll() {
+      // Update sidebar active state
+      document.querySelectorAll(".screen-list-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.screen === STATE.screen);
+      });
+
+      // Update network simulator buttons
+      document.querySelectorAll(".sim-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.net === STATE.net);
+      });
+
+      // Update global strip & bottom nav visibility
+      const netCfg = NET_CONFIG[STATE.net];
+      document.getElementById("phone-signal-label").textContent = netCfg.signal;
+      const strip = document.getElementById("global-strip");
+      const netPill = document.getElementById("global-net-pill");
+      netPill.className = `net-pill ${netCfg.pillClass}`;
+      netPill.textContent = netCfg.pillText;
+
+      const isOnboarding = ["S1", "S2", "S3"].includes(STATE.screen);
+      const isMainTab = ["S4", "S5", "S6", "S7"].includes(STATE.screen);
+      strip.style.display = isOnboarding ? "none" : "flex";
+      document.getElementById("phone-nav").style.display = isMainTab ? "grid" : "none";
+
+      document.querySelectorAll(".nav-tab-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.tab === STATE.screen);
+      });
+
+      renderPhoneBody();
+      renderSpecPanel();
+    }
+
+    function renderPhoneBody() {
+      const body = document.getElementById("phone-body");
+      const s = STATE.screen;
+      const netBadge = NET_CONFIG[STATE.net].badge;
+
+      if (s === "S1") {
+        body.innerHTML = `
+          <div style="text-align:center;padding:12px 0 6px;">
+            <div style="width:52px;height:52px;margin:0 auto 10px;border-radius:16px;background:var(--primary-soft);color:var(--primary);display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;">M</div>
+            <h2 class="m-h2">Welcome to MrGram</h2>
+            <p class="m-sub">Communicate anywhere — even with zero internet or jammed towers.</p>
+          </div>
+          <label style="font-size:11.5px;font-weight:700;display:block;margin-bottom:4px;">Your Nickname</label>
+          <input class="m-input" value="Jyothi" />
+          <label style="font-size:11.5px;font-weight:700;display:block;margin-bottom:4px;">Phone / Handle (Optional)</label>
+          <input class="m-input" placeholder="Skip if completely offline" />
+          <div class="m-card">
+            <div class="m-row"><strong style="font-size:12px;">Local Keypair Ready</strong><span class="m-tag green">Offline Gen</span></div>
+            <div style="font-family:monospace;font-size:11px;color:var(--muted);margin-top:5px;">Ed25519: 8F4A • 19C2 • D70E • 44B1</div>
+          </div>
+          <button class="m-btn" onclick="setScreen('S2')">Create Offline Identity →</button>
+          <button class="m-btn secondary" style="margin-top:8px;" onclick="setScreen('S4')">Restore 12-Word Backup</button>
+        `;
+      } else if (s === "S2") {
+        body.innerHTML = `
+          <h2 class="m-h2">Radio &amp; Battery Setup</h2>
+          <p class="m-sub">Needed so MrGram can discover nearby phones and relay messages even when screen-locked.</p>
+          <div class="m-card m-row"><div><strong style="font-size:12.5px;">Bluetooth Nearby Devices</strong><div style="font-size:11px;color:var(--muted);">Multi-hop mesh &amp; beacons</div></div><span class="m-tag green">Granted</span></div>
+          <div class="m-card m-row"><div><strong style="font-size:12.5px;">Wi-Fi Direct / P2P</strong><div style="font-size:11px;color:var(--muted);">High-speed offline file transfers</div></div><span class="m-tag green">Granted</span></div>
+          <div class="m-card m-row"><div><strong style="font-size:12.5px;">Notifications</strong><div style="font-size:11px;color:var(--muted);">Foreground mesh daemon &amp; alerts</div></div><span class="m-tag green">Granted</span></div>
+          <div class="m-card m-row"><div><strong style="font-size:12.5px;">Battery Unrestricted</strong><div style="font-size:11px;color:var(--muted);">Prevents OS from sleeping mesh</div></div><span class="m-tag amber">Recommended</span></div>
+          <button class="m-btn" style="margin-top:8px;" onclick="setScreen('S3')">Continue →</button>
+        `;
+      } else if (s === "S3") {
+        body.innerHTML = `
+          <h2 class="m-h2">Choose Mesh Role</h2>
+          <p class="m-sub">You can adjust quotas anytime in the Radar tab.</p>
+          <div class="m-card" style="border-color:var(--primary);cursor:pointer;" onclick="STATE.bridgeMode='SOS + Text';setScreen('S4')">
+            <div class="m-row"><strong style="font-size:13px;">Standard Mesh + Bridge</strong><span class="m-tag">Recommended</span></div>
+            <p style="font-size:11.5px;color:var(--muted);margin:6px 0 0;">Relays encrypted hops offline, and shares up to 25 MB/day when you have internet to help offline users.</p>
+          </div>
+          <div class="m-card" style="cursor:pointer;" onclick="STATE.bridgeMode='Off';setScreen('S4')">
+            <div class="m-row"><strong style="font-size:13px;">Strict Offline / Privacy</strong><span class="m-tag amber">Zero Data Share</span></div>
+            <p style="font-size:11.5px;color:var(--muted);margin:6px 0 0;">Bluetooth mesh &amp; SOS only. Never uses your mobile data to bridge strangers' bundles.</p>
+          </div>
+          <button class="m-btn" style="margin-top:10px;" onclick="setScreen('S4')">Enter MrGram →</button>
+        `;
+      } else if (s === "S4") {
+        body.innerHTML = `
+          <div class="m-card" style="background:var(--danger-soft);border-color:var(--danger);cursor:pointer;" onclick="setScreen('S10')">
+            <div class="m-row">
+              <strong style="font-size:12px;color:var(--danger);">⚠ Nearby SOS Flare · 2 hops</strong>
+              <span class="m-tag red">Tap to View</span>
+            </div>
+            <div style="font-size:11.5px;margin-top:3px;">"Medical aid needed near North Gate"</div>
+          </div>
+          <input class="m-input" placeholder="Search encrypted chats..." />
+          <div class="chat-item" onclick="STATE.activeChat='Priya Sharma';STATE.activeIsChannel=false;setScreen('S8')">
+            <div class="avatar">PS</div>
+            <div style="flex:1;min-width:0;">
+              <div class="m-row"><strong style="font-size:13px;">Priya Sharma ✓</strong><span class="m-tag green">${STATE.net === 'online' ? 'Online' : '1 BT hop'}</span></div>
+              <div style="font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🎤 Voice note (0:05) · 10:15</div>
+            </div>
+          </div>
+          <div class="chat-item" onclick="STATE.activeChat='Arjun (Trek)';STATE.activeIsChannel=false;setScreen('S8')">
+            <div class="avatar">AT</div>
+            <div style="flex:1;min-width:0;">
+              <div class="m-row"><strong style="font-size:13px;">Arjun (Trek) ✓</strong><span class="m-tag amber">${STATE.net === 'blackout' ? 'DTN Queued' : 'Via Bridge G2'}</span></div>
+              <div style="font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Reached basecamp safely! · 09:42</div>
+            </div>
+          </div>
+          <div class="chat-item" onclick="STATE.activeChat='Mom (Home)';STATE.activeIsChannel=false;setScreen('S8')">
+            <div class="avatar">MH</div>
+            <div style="flex:1;min-width:0;">
+              <div class="m-row"><strong style="font-size:13px;">Mom (Home) ✓</strong><span class="m-tag">${netBadge}</span></div>
+              <div style="font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Call me once you exit the venue · 09:10</div>
+            </div>
+          </div>
+          <button class="fab-btn" title="Add Contact / Scan QR" onclick="setScreen('S9')">+</button>
+        `;
+      } else if (s === "S5") {
+        body.innerHTML = `
+          <h2 class="m-h2">Local Crowd Channels</h2>
+          <p class="m-sub">Serverless geo-rooms scoped to nearby Bluetooth hops. Zero phone numbers needed.</p>
+          <div class="m-row" style="margin-bottom:10px;">
+            <input class="m-input" style="margin-bottom:0;" value="#festival-help" />
+            <button class="m-btn" style="width:auto;padding:9px 14px;" onclick="STATE.activeChat='#festival-help';STATE.activeIsChannel=true;setScreen('S8')">Join</button>
+          </div>
+          <div class="chat-item" onclick="STATE.activeChat='#main-stage';STATE.activeIsChannel=true;setScreen('S8')">
+            <div class="avatar">#</div>
+            <div style="flex:1;">
+              <div class="m-row"><strong style="font-size:13px;">#main-stage</strong><span class="m-tag green">≤ 3 hops · 28 active</span></div>
+              <div style="font-size:11.5px;color:var(--muted);">Exit B is open, signal starts 200m east</div>
+            </div>
+          </div>
+          <div class="chat-item" onclick="STATE.activeChat='#medical-tent';STATE.activeIsChannel=true;setScreen('S8')">
+            <div class="avatar" style="background:var(--danger-soft);color:var(--danger);">#</div>
+            <div style="flex:1;">
+              <div class="m-row"><strong style="font-size:13px;">#medical-tent</strong><span class="m-tag red">≤ 4 hops · Urgent</span></div>
+              <div style="font-size:11.5px;color:var(--muted);">First aid van parked beside Tower 2</div>
+            </div>
+          </div>
+          <div class="chat-item" onclick="STATE.activeChat='#lost-and-found';STATE.activeIsChannel=true;setScreen('S8')">
+            <div class="avatar">#</div>
+            <div style="flex:1;">
+              <div class="m-row"><strong style="font-size:13px;">#lost-and-found</strong><span class="m-tag">≤ 3 hops · 9 active</span></div>
+              <div style="font-size:11.5px;color:var(--muted);">Found blue backpack near stall 12</div>
+            </div>
+          </div>
+        `;
+      } else if (s === "S6") {
+        const peerCount = STATE.net === "blackout" ? 2 : 7;
+        const gwText = STATE.net === "online" ? "You are a Bridge (0 hops)" : STATE.net === "mesh" ? "Bridge G1 · 2 hops away" : "No Bridges in range";
+        body.innerHTML = `
+          <div class="m-card" style="text-align:center;">
+            <svg viewBox="0 0 220 118" style="width:100%;max-width:220px;height:auto;display:block;margin:0 auto;">
+              <circle cx="110" cy="60" r="52" fill="none" stroke="var(--border)" stroke-dasharray="3 3" />
+              <circle cx="110" cy="60" r="30" fill="none" stroke="var(--primary)" stroke-opacity="0.4" />
+              <circle cx="110" cy="60" r="8" fill="var(--primary)" />
+              <circle cx="84" cy="48" r="5" fill="var(--success)" />
+              <circle cx="136" cy="52" r="5" fill="var(--success)" />
+              <circle cx="152" cy="78" r="6" fill="${STATE.net === 'blackout' ? 'var(--border)' : 'var(--warning)'}" />
+              <circle cx="72" cy="84" r="4" fill="var(--primary)" />
+              <text x="110" y="114" text-anchor="middle" font-size="10.5" fill="var(--muted)">${peerCount} Peers Nearby · ${gwText}</text>
+            </svg>
+          </div>
+          <div class="m-card">
+            <div class="m-row" style="margin-bottom:8px;">
+              <strong style="font-size:12.5px;">Volunteer Bridge Mode</strong>
+              <span class="m-tag">${STATE.bridgeMode}</span>
+            </div>
+            <div style="display:flex;gap:5px;margin-bottom:10px;">
+              <button class="chip ${STATE.bridgeMode==='Off'?'selected':''}" style="margin:0;flex:1;" onclick="STATE.bridgeMode='Off';renderPhoneBody()">Off</button>
+              <button class="chip ${STATE.bridgeMode==='SOS + Text'?'selected':''}" style="margin:0;flex:1;" onclick="STATE.bridgeMode='SOS + Text';renderPhoneBody()">SOS+Text</button>
+              <button class="chip ${STATE.bridgeMode==='Full'?'selected':''}" style="margin:0;flex:1;" onclick="STATE.bridgeMode='Full';renderPhoneBody()">Full</button>
+            </div>
+            <div class="m-row" style="font-size:11.5px;"><span>Daily Cellular Cap</span><strong id="cap-val">${STATE.dailyCapMb} MB</strong></div>
+            <input type="range" min="10" max="200" step="5" value="${STATE.dailyCapMb}" style="width:100%;" oninput="STATE.dailyCapMb=this.value;document.getElementById('cap-val').textContent=this.value+' MB'" />
+            <div class="m-row" style="font-size:11.5px;margin-top:4px;"><span>Pause Below Battery</span><strong id="bat-val">${STATE.batteryFloor}%</strong></div>
+            <input type="range" min="10" max="50" step="5" value="${STATE.batteryFloor}" style="width:100%;" oninput="STATE.batteryFloor=this.value;document.getElementById('bat-val').textContent=this.value+'%'" />
+          </div>
+          <div class="m-card m-row">
+            <div><strong style="font-size:12px;">DTN Carrier Queue</strong><div style="font-size:11px;color:var(--muted);">Helped deliver 24 messages this week</div></div>
+            <span class="m-tag amber">${STATE.net === 'blackout' ? '3 Carrying' : '0 Queued'}</span>
+          </div>
+        `;
+      } else if (s === "S7") {
+        body.innerHTML = `
+          <h2 class="m-h2">Settings &amp; Security Keys</h2>
+          <div class="m-card m-row" style="cursor:pointer;" onclick="setScreen('S9')">
+            <div><strong style="font-size:12.5px;">Jyothi · My QR Identity</strong><div style="font-size:11px;color:var(--muted);">Fingerprint: 8F4A-19C2-D70E</div></div>
+            <span class="m-tag">Show QR</span>
+          </div>
+          <div class="m-card">
+            <div class="m-row">
+              <div><strong style="font-size:12.5px;">Pre-Trip Offline Sync</strong><div style="font-size:11px;color:var(--muted);">Cache contact keys &amp; tags before going off-grid</div></div>
+              <button class="m-btn" style="width:auto;padding:6px 10px;font-size:11px;" onclick="STATE.preSynced=true;renderPhoneBody()">${STATE.preSynced ? 'Synced ✓' : 'Sync Now'}</button>
+            </div>
+          </div>
+          <div class="m-card">
+            <strong style="font-size:12px;display:block;margin-bottom:8px;">Radio &amp; Jammer Resilience</strong>
+            <div class="m-row" style="font-size:12px;margin-bottom:6px;"><span>BLE 5.0 Coded PHY (Long Range)</span><span class="m-tag green">Enabled</span></div>
+            <div class="m-row" style="font-size:12px;margin-bottom:6px;"><span>Auto Wi-Fi Direct for Files</span><span class="m-tag green">Enabled</span></div>
+            <div class="m-row" style="font-size:12px;"><span>Sealed Sender Rotating Tags</span><span class="m-tag green">Every 1h</span></div>
+          </div>
+          <div class="m-card m-row" style="cursor:pointer;" onclick="setScreen('S12')">
+            <div><strong style="font-size:12.5px;">External LoRa Transceiver</strong><div style="font-size:11px;color:var(--muted);">Sub-GHz multi-km backup (USB/BLE)</div></div>
+            <span class="m-tag">Configure →</span>
+          </div>
+        `;
+      } else if (s === "S8") {
+        const routeHint = STATE.activeIsChannel ? "Channel · ≤ 3 BT hops" : (STATE.net === "online" ? "Direct Cloud WSS" : STATE.net === "mesh" ? "1 BT hop / Bridge" : "Blackout DTN Queue");
+        body.innerHTML = `
+          <div class="m-row" style="padding-bottom:8px;border-bottom:1px solid var(--card-border);margin-bottom:10px;">
+            <button class="btn" style="padding:4px 8px;font-size:11px;" onclick="setScreen('${STATE.activeIsChannel ? 'S5' : 'S4'}')">← Back</button>
+            <div style="text-align:center;">
+              <strong style="font-size:13px;display:block;">${STATE.activeChat}</strong>
+              <span style="font-size:10.5px;color:var(--muted);">${routeHint}</span>
+            </div>
+            <span class="m-tag green" style="font-size:10px;">E2EE</span>
+          </div>
+          <div>
+            ${STATE.messages.map(m => {
+              if (m.type === "file") {
+                return `<div class="msg-bubble msg-out" onclick="setScreen('S11')">
+                  <div style="font-weight:700;font-size:11.5px;">🖼 ${m.fileName}</div>
+                  <div style="font-size:11px;opacity:0.9;">${m.preview} · Full: ${m.size}</div>
+                  <div class="progress-track" style="background:rgba(255,255,255,0.25);"><div class="progress-fill" style="width:${STATE.chunkPercent}%;background:#fff;"></div></div>
+                  <div class="msg-meta"><span>${m.time}</span><span>${m.status} · Tap Trace</span></div>
+                </div>`;
+              }
+              if (m.type === "voice") {
+                return `<div class="msg-bubble msg-in" onclick="setScreen('S11')">
+                  <div class="m-row"><strong>▶ ılılılılı</strong><span style="font-size:11px;">${m.dur} (${m.size})</span></div>
+                  <div class="msg-meta"><span>${m.time}</span><span>${m.status}</span></div>
+                </div>`;
+              }
+              return `<div class="msg-bubble ${m.from === 'me' ? 'msg-out' : 'msg-in'}" onclick="setScreen('S11')">
+                <div>${m.text}</div>
+                <div class="msg-meta"><span>${m.time}</span><span>${m.status}</span></div>
+              </div>`;
+            }).join("")}
+          </div>
+          <div style="display:flex;gap:6px;margin-top:10px;padding-top:8px;border-top:1px solid var(--card-border);">
+            <button class="btn" style="padding:7px 9px;" title="Attach File / Pin" onclick="setScreen('S11')">📎</button>
+            <input id="chat-draft" class="m-input" style="margin-bottom:0;" placeholder="Encrypted message..." onkeydown="if(event.key==='Enter')sendDemoMsg()" />
+            <button class="m-btn" style="width:auto;padding:7px 12px;" onclick="sendDemoMsg()">Send</button>
+          </div>
+        `;
+      } else if (s === "S9") {
+        body.innerHTML = `
+          <div class="m-row" style="margin-bottom:10px;">
+            <button class="btn" style="padding:4px 8px;font-size:11px;" onclick="setScreen('S4')">← Back</button>
+            <strong style="font-size:14px;">Offline QR Handshake</strong>
+            <span></span>
+          </div>
+          <div style="display:flex;gap:6px;margin-bottom:12px;">
+            <button class="btn ${STATE.qrTab==='scan'?'active':''}" style="flex:1;" onclick="STATE.qrTab='scan';renderPhoneBody()">Scan QR</button>
+            <button class="btn ${STATE.qrTab==='myqr'?'active':''}" style="flex:1;" onclick="STATE.qrTab='myqr';renderPhoneBody()">My QR</button>
+            <button class="btn ${STATE.qrTab==='online'?'active':''}" style="flex:1;" onclick="STATE.qrTab='online';renderPhoneBody()">Directory</button>
+          </div>
+          ${STATE.qrTab === 'scan' ? `
+            <div class="m-card" style="height:210px;display:flex;flex-direction:column;align-items:center;justify-content:center;border:2px dashed var(--primary);text-align:center;">
+              <div style="font-size:28px;margin-bottom:8px;">📷</div>
+              <strong style="font-size:12.5px;">Point Camera at Friend's QR</strong>
+              <span style="font-size:11px;color:var(--muted);margin-top:4px;">Exchanges Ed25519 + X25519 keys offline</span>
+            </div>
+            <button class="m-btn" onclick="STATE.activeChat='Vikram (QR Verified)';STATE.activeIsChannel=false;setScreen('S8')">Simulate QR Scan &amp; Start Chat</button>
+          ` : STATE.qrTab === 'myqr' ? `
+            <div class="m-card" style="text-align:center;padding:18px;">
+              <svg viewBox="0 0 100 100" style="width:150px;height:150px;background:#fff;padding:8px;border-radius:10px;">
+                <rect x="6" y="6" width="26" height="26" fill="#0f172a"/><rect x="11" y="11" width="16" height="16" fill="#fff"/><rect x="15" y="15" width="8" height="8" fill="#0f172a"/>
+                <rect x="68" y="6" width="26" height="26" fill="#0f172a"/><rect x="73" y="11" width="16" height="16" fill="#fff"/><rect x="77" y="15" width="8" height="8" fill="#0f172a"/>
+                <rect x="6" y="68" width="26" height="26" fill="#0f172a"/><rect x="11" y="73" width="16" height="16" fill="#fff"/><rect x="15" y="77" width="8" height="8" fill="#0f172a"/>
+                <rect x="40" y="12" width="8" height="8" fill="#0f172a"/><rect x="52" y="20" width="8" height="14" fill="#0f172a"/>
+                <rect x="40" y="40" width="20" height="20" fill="#2563eb"/><rect x="12" y="44" width="14" height="8" fill="#0f172a"/>
+                <rect x="70" y="46" width="16" height="12" fill="#0f172a"/><rect x="44" y="72" width="16" height="16" fill="#0f172a"/><rect x="72" y="74" width="14" height="14" fill="#0f172a"/>
+              </svg>
+              <div style="font-weight:700;margin-top:8px;">Jyothi</div>
+              <div style="font-family:monospace;font-size:11px;color:var(--muted);">8F4A • 19C2 • D70E • 44B1</div>
+            </div>
+          ` : `
+            <input class="m-input" placeholder="Search @handle or phone..." />
+            <div class="m-card" style="font-size:12px;color:var(--muted);">Online directory lookup works when internet or a Bridge is reachable.</div>
+          `}
+        `;
+      } else if (s === "S10") {
+        body.innerHTML = `
+          <div class="m-row" style="margin-bottom:10px;">
+            <button class="btn" style="padding:4px 8px;font-size:11px;" onclick="setScreen('S4')">← Close</button>
+            <strong style="font-size:14px;color:var(--danger);">SOS Emergency Flare</strong>
+            <span class="m-tag red">Priority 0</span>
+          </div>
+          <div class="m-card" style="border-color:var(--danger);">
+            <strong style="font-size:12px;display:block;margin-bottom:6px;">Select Emergency Tag</strong>
+            <div>
+              ${["Medical", "Trapped", "Lost", "Safe"].map(t => `<button class="chip ${STATE.sosTag===t?'selected':''}" onclick="STATE.sosTag='${t}';renderPhoneBody()">${t}</button>`).join("")}
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);margin:6px 0 10px;">Auto-attached: GPS 17.3850° N, 78.4867° E · Battery 64% · Max 10 Hops</div>
+            <button class="m-btn danger" onclick="alert('Priority-0 SOS Flare (' + STATE.sosTag + ') broadcast to all nearby BT nodes, Bridges & DTN!')">BROADCAST SOS FLARE NOW</button>
+          </div>
+          <div style="font-size:11.5px;font-weight:700;color:var(--muted);margin:10px 0 6px;">RECEIVED NEARBY FLARES</div>
+          <div class="m-card" style="border-left:4px solid var(--danger);">
+            <div class="m-row"><strong style="font-size:12px;">Unknown #92B1 · Medical</strong><span class="m-tag red">2 hops</span></div>
+            <div style="font-size:11.5px;margin-top:3px;">Near North Gate · Battery 18% · 4 mins ago</div>
+          </div>
+        `;
+      } else if (s === "S11") {
+        body.innerHTML = `
+          <div class="m-row" style="margin-bottom:10px;">
+            <button class="btn" style="padding:4px 8px;font-size:11px;" onclick="setScreen('S8')">← Back</button>
+            <strong style="font-size:14px;">Route Trace &amp; Chunks</strong>
+            <span></span>
+          </div>
+          <div class="m-card">
+            <strong style="font-size:12.5px;display:block;margin-bottom:8px;">Delivery Path Timeline</strong>
+            <div style="font-size:12px;line-height:1.7;">
+              <div>✅ <strong>10:13:02</strong> Queued Locally (E2EE Sealed)</div>
+              <div>✅ <strong>10:13:04</strong> Relayed via Peer #3F1A (BLE)</div>
+              <div>✅ <strong>10:13:07</strong> Uploaded by Bridge G1 (4G)</div>
+              <div>✅ <strong>10:13:08</strong> Server Lease Match → Bridge G2</div>
+              <div>✅ <strong>10:13:11</strong> Delivered to Priya (ACK verified)</div>
+            </div>
+          </div>
+          <div class="m-card">
+            <div class="m-row"><strong style="font-size:12px;">Wi-Fi Direct File Resume</strong><span class="m-tag">${STATE.chunkPercent}%</span></div>
+            <div class="progress-track"><div class="progress-fill" style="width:${STATE.chunkPercent}%;"></div></div>
+            <div style="font-size:11px;color:var(--muted);margin-bottom:8px;">24 / 32 chunks verified (SHA-256 · 32 KB/chunk)</div>
+            <button class="m-btn" onclick="STATE.chunkPercent=100;renderPhoneBody()">Simulate Resume to 100%</button>
+          </div>
+        `;
+      } else if (s === "S12") {
+        body.innerHTML = `
+          <div class="m-row" style="margin-bottom:10px;">
+            <button class="btn" style="padding:4px 8px;font-size:11px;" onclick="setScreen('S7')">← Back</button>
+            <strong style="font-size:14px;">LoRa Hardware Setup</strong>
+            <span class="m-tag">Phase 4</span>
+          </div>
+          <div class="m-card">
+            <strong style="font-size:12.5px;">Transceiver Connection</strong>
+            <p style="font-size:11.5px;color:var(--muted);margin:4px 0 8px;">Pair USB-OTG or BLE SX1262 LoRa radio for 5+ km emergency text when 2.4 GHz is jammed.</p>
+            <div class="m-row"><span style="font-size:12px;">Heltec V3 (BLE)</span><span class="m-tag green">Paired</span></div>
+          </div>
+          <div class="m-card">
+            <strong style="font-size:12px;display:block;margin-bottom:6px;">Regional Band</strong>
+            <div>
+              ${["IN865", "EU868", "US915"].map(b => `<button class="chip ${STATE.loraBand===b?'selected':''}" onclick="STATE.loraBand='${b}';renderPhoneBody()">${b}</button>`).join("")}
+            </div>
+            <button class="m-btn secondary" style="margin-top:6px;" onclick="alert('LoRa Ping Sent on ' + STATE.loraBand + '!')">Send Range Test Ping</button>
+          </div>
+        `;
+      }
+    }
+
+    function sendDemoMsg() {
+      const inp = document.getElementById("chat-draft");
+      if (!inp || !inp.value.trim()) return;
+      const status = STATE.net === "online" ? "Delivered" : STATE.net === "mesh" ? "At Bridge" : "DTN Queued";
+      STATE.messages.push({
+        id: "m" + Date.now(),
+        from: "me",
+        text: inp.value.trim(),
+        time: "11:30",
+        status,
+        trace: "Simulated outbound message"
+      });
+      renderPhoneBody();
+    }
+
+    function renderSpecPanel() {
+      const spec = SPECS[STATE.screen];
+      document.getElementById("spec-title").textContent = spec.title;
+      document.getElementById("spec-phase").textContent = spec.phase;
+      document.getElementById("spec-purpose").textContent = spec.purpose;
+      document.getElementById("spec-elements").innerHTML = spec.elements.map(e => `<li>${e}</li>`).join("");
+      document.getElementById("spec-hooks").innerHTML = spec.hooks.map(h => `<li>${h}</li>`).join("");
+      document.getElementById("spec-links").innerHTML = spec.links.map(id =>
+        `<button class="nav-pill-btn" onclick="setScreen('${id}')">${id}: ${SPECS[id].title.split(": ")[1]}</button>`
+      ).join("");
+    }
+
+    // Event bindings
+    document.querySelectorAll(".screen-list-btn").forEach(btn => {
+      btn.addEventListener("click", () => setScreen(btn.dataset.screen));
+    });
+
+    document.querySelectorAll(".nav-tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => setScreen(btn.dataset.tab));
+    });
+
+    document.getElementById("global-sos-btn").addEventListener("click", () => setScreen("S10"));
+
+    document.querySelectorAll(".sim-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        STATE.net = btn.dataset.net;
+        renderAll();
+      });
+    });
+
+    // Main workspace view tabs
+    const viewBtns = document.querySelectorAll(".view-btn");
+    viewBtns.forEach(btn => {
+      btn.addEventListener("click", () => {
+        viewBtns.forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        document.querySelectorAll(".view-panel").forEach(p => p.classList.remove("active"));
+        document.getElementById("view-" + btn.dataset.view).classList.add("active");
+      });
+    });
+
+    // Clickable SVG nodes in Navigation Map jump to Screen View
+    document.querySelectorAll(".svg-node").forEach(node => {
+      node.addEventListener("click", () => {
+        const target = node.dataset.jump;
+        if (!target) return;
+        viewBtns.forEach(b => b.classList.toggle("active", b.dataset.view === "screens"));
+        document.querySelectorAll(".view-panel").forEach(p => p.classList.remove("active"));
+        document.getElementById("view-screens").classList.add("active");
+        setScreen(target);
+      });
+    });
+
+    // Theme toggle
+    const themeBtn = document.getElementById("theme-toggle");
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      document.documentElement.setAttribute("data-theme", "dark");
+      themeBtn.textContent = "Light Mode";
+    }
+    themeBtn.addEventListener("click", () => {
+      const dark = document.documentElement.getAttribute("data-theme") === "dark";
+      if (dark) {
+        document.documentElement.removeAttribute("data-theme");
+        themeBtn.textContent = "Dark Mode";
+      } else {
+        document.documentElement.setAttribute("data-theme", "dark");
+        themeBtn.textContent = "Light Mode";
+      }
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>

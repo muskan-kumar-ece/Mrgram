@@ -1,0 +1,100 @@
+package com.mrgram.ui.navigation
+
+import androidx.compose.runtime.Composable
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.mrgram.ui.screens.MainShellScreen
+import com.mrgram.ui.screens.S1WelcomeScreen
+import com.mrgram.ui.screens.S2PermissionsScreen
+import com.mrgram.ui.screens.S3PresetScreen
+import com.mrgram.ui.screens.S8PlaceholderScreen
+import com.mrgram.ui.screens.S9QrContactScreen
+import com.mrgram.ui.screens.StepPlaceholderScreen
+
+@Composable
+fun MrGramNavGraph(startDestination: String) {
+    val navController = rememberNavController()
+
+    NavHost(navController = navController, startDestination = startDestination) {
+        composable(Routes.S1_WELCOME) {
+            S1WelcomeScreen(
+                onIdentityReady = {
+                    navController.navigate(Routes.s2(returning = false)) {
+                        popUpTo(Routes.S1_WELCOME) { inclusive = true }
+                    }
+                }
+            )
+        }
+
+        composable(
+            route = Routes.S2_PERMISSIONS,
+            arguments = listOf(navArgument("returning") { type = NavType.BoolType; defaultValue = false }),
+        ) { backStack ->
+            val returning = backStack.arguments?.getBoolean("returning") ?: false
+            S2PermissionsScreen(
+                returning = returning,
+                onContinue = {
+                    val target = if (returning) Routes.MAIN_SHELL else Routes.S3_PRESET
+                    navController.navigate(target) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                },
+            )
+        }
+
+        composable(Routes.S3_PRESET) {
+            S3PresetScreen(
+                onEnterMrGram = {
+                    navController.navigate(Routes.MAIN_SHELL) {
+                        // Clear onboarding backstack so Back from S4 exits the app cleanly.
+                        popUpTo(0) { inclusive = true }
+                    }
+                }
+            )
+        }
+
+        composable(Routes.MAIN_SHELL) {
+            MainShellScreen(
+                onOpenQrScan = { navController.navigate(Routes.s9("scan")) },
+                onOpenMyQr = { navController.navigate(Routes.s9("myqr")) },
+                onOpenChat = { chatId -> navController.navigate(Routes.s8(chatId)) },
+                onOpenLoraSetup = { navController.navigate(Routes.S12_LORA) },
+            )
+        }
+
+        composable(
+            route = Routes.S9_QR_CONTACT,
+            arguments = listOf(navArgument("tab") { type = NavType.StringType; defaultValue = "scan" }),
+        ) { backStack ->
+            val tab = backStack.arguments?.getString("tab") ?: "scan"
+            S9QrContactScreen(
+                initialTab = tab,
+                onBack = { navController.popBackStack() },
+                onPaired = { contactId ->
+                    navController.navigate(Routes.s8(contactId)) {
+                        popUpTo(Routes.S9_QR_CONTACT) { inclusive = true }
+                    }
+                },
+            )
+        }
+
+        composable(
+            route = Routes.S8_CONVERSATION,
+            arguments = listOf(navArgument("chatId") { type = NavType.StringType }),
+        ) { backStack ->
+            val chatId = backStack.arguments?.getString("chatId").orEmpty()
+            S8PlaceholderScreen(chatId = chatId, onBack = { navController.popBackStack() })
+        }
+
+        composable(Routes.S12_LORA) {
+            StepPlaceholderScreen(
+                title = "LoRa Hardware Setup (S12)",
+                subtitle = "Optional USB-OTG / BLE SX1262 LoRa transceiver setup is implemented in Step 8.",
+                onBack = { navController.popBackStack() },
+            )
+        }
+    }
+}

@@ -1,0 +1,329 @@
+package com.mrgram.core.protocol
+
+import java.io.ByteArrayOutputStream
+import java.util.Base64
+
+/**
+ * Deterministic canonical CBOR codec (RFC 8949) for MrGram v1 integer-keyed maps.
+ * Produces byte-for-byte identical output to server/src/protocol/cbor.ts (cborg).
+ */
+object CborCodec {
+    const val QR_URI_PREFIX = "mrgram://v1/"
+    private const val MAX_DECODE_BYTES = 40 * 1024
+
+    fun encodePacket(pkt: MrGramPacket): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to pkt.v.toLong(),
+            1 to pkt.type.code.toLong(),
+            2 to pkt.packetId,
+            3 to pkt.msgId,
+            4 to pkt.priority.toLong(),
+            5 to pkt.hopCount.toLong(),
+            6 to pkt.hopLimit.toLong(),
+            7 to pkt.createdAt,
+            8 to pkt.expiresAt,
+            9 to pkt.copiesLeft.toLong(),
+            10 to pkt.destTag,
+            11 to pkt.routeHint.code.toLong(),
+            12 to pkt.powNonce,
+            13 to pkt.payloadCiphertext,
+        )
+    )
+
+    fun decodePacket(bytes: ByteArray): MrGramPacket {
+        require(bytes.size <= MAX_DECODE_BYTES) { "Packet exceeds max decoded size" }
+        val m = decodeMap(bytes)
+        return MrGramPacket(
+            v = m.requireLong(0).toInt(),
+            type = PacketType.fromCode(m.requireLong(1).toInt()),
+            packetId = m.requireBytes(2),
+            msgId = m.requireBytes(3),
+            priority = m.requireLong(4).toInt(),
+            hopCount = m.requireLong(5).toInt(),
+            hopLimit = m.requireLong(6).toInt(),
+            createdAt = m.requireLong(7),
+            expiresAt = m.requireLong(8),
+            copiesLeft = m.requireLong(9).toInt(),
+            destTag = m.requireBytes(10),
+            routeHint = RouteHint.fromCode(m.requireLong(11).toInt()),
+            powNonce = m.requireLong(12),
+            payloadCiphertext = m.requireBytes(13),
+        )
+    }
+
+    fun encodePacketAad(aad: PacketAadInput): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to aad.v.toLong(),
+            1 to aad.type.code.toLong(),
+            2 to aad.msgId,
+            3 to aad.destTag,
+            4 to aad.createdAt,
+        )
+    )
+
+    fun encodeGwBeacon(p: GwBeaconPayload): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to p.gwId,
+            1 to p.seq,
+            2 to p.hopCount.toLong(),
+            3 to p.maxHops.toLong(),
+            4 to p.acceptsFiles,
+            5 to p.congestionScore.toLong(),
+            6 to p.ttlSec.toLong(),
+        )
+    )
+
+    fun decodeGwBeacon(bytes: ByteArray): GwBeaconPayload {
+        val m = decodeMap(bytes)
+        return GwBeaconPayload(
+            gwId = m.requireString(0),
+            seq = m.requireLong(1),
+            hopCount = m.requireLong(2).toInt(),
+            maxHops = m.requireLong(3).toInt(),
+            acceptsFiles = m.requireBoolean(4),
+            congestionScore = m.requireLong(5).toInt(),
+            ttlSec = m.requireLong(6).toInt(),
+        )
+    }
+
+    fun encodeReachLeaseUnsigned(
+        serverRoutingToken: ByteArray,
+        gwId: String,
+        hopDistance: Int,
+        issuedAt: Long,
+        expiresAt: Long,
+    ): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to serverRoutingToken,
+            1 to gwId,
+            2 to hopDistance.toLong(),
+            3 to issuedAt,
+            4 to expiresAt,
+        )
+    )
+
+    fun encodeReachLease(p: ReachLeasePayload): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to p.serverRoutingToken,
+            1 to p.gwId,
+            2 to p.hopDistance.toLong(),
+            3 to p.issuedAt,
+            4 to p.expiresAt,
+            5 to p.targetSig,
+        )
+    )
+
+    fun decodeReachLease(bytes: ByteArray): ReachLeasePayload {
+        val m = decodeMap(bytes)
+        return ReachLeasePayload(
+            serverRoutingToken = m.requireBytes(0),
+            gwId = m.requireString(1),
+            hopDistance = m.requireLong(2).toInt(),
+            issuedAt = m.requireLong(3),
+            expiresAt = m.requireLong(4),
+            targetSig = m.requireBytes(5),
+        )
+    }
+
+    fun encodeQrContactUnsigned(
+        v: Int,
+        uid: ByteArray,
+        name: String,
+        ed25519Pub: ByteArray,
+        x25519Pub: ByteArray,
+    ): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to v.toLong(),
+            1 to uid,
+            2 to name,
+            3 to ed25519Pub,
+            4 to x25519Pub,
+        )
+    )
+
+    fun encodeQrContact(p: QrContactPayload): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to p.v.toLong(),
+            1 to p.uid,
+            2 to p.name,
+            3 to p.ed25519Pub,
+            4 to p.x25519Pub,
+            5 to p.sig,
+        )
+    )
+
+    fun decodeQrContact(bytes: ByteArray): QrContactPayload {
+        require(bytes.size <= 1024) { "QR payload too large" }
+        val m = decodeMap(bytes)
+        return QrContactPayload(
+            v = m.requireLong(0).toInt(),
+            uid = m.requireBytes(1),
+            name = m.requireString(2),
+            ed25519Pub = m.requireBytes(3),
+            x25519Pub = m.requireBytes(4),
+            sig = m.requireBytes(5),
+        )
+    }
+
+    fun encodeQrUri(p: QrContactPayload): String {
+        val raw = encodeQrContact(p)
+        val b64 = Base64.getUrlEncoder().withoutPadding().encodeToString(raw)
+        return "$QR_URI_PREFIX$b64"
+    }
+
+    fun decodeQrUri(uri: String): QrContactPayload {
+        val trimmed = uri.trim()
+        require(trimmed.startsWith(QR_URI_PREFIX)) { "Invalid MrGram QR URI prefix" }
+        val b64 = trimmed.removePrefix(QR_URI_PREFIX)
+        val raw = Base64.getUrlDecoder().decode(b64)
+        return decodeQrContact(raw)
+    }
+
+    private fun encodeMap(entries: Map<Int, Any>): ByteArray {
+        val out = ByteArrayOutputStream()
+        writeHeader(out, 5, entries.size.toLong())
+        for ((k, v) in entries.toSortedMap()) {
+            writeHeader(out, 0, k.toLong())
+            writeValue(out, v)
+        }
+        return out.toByteArray()
+    }
+
+    private fun writeValue(out: ByteArrayOutputStream, value: Any) {
+        when (value) {
+            is Long -> {
+                require(value >= 0L) { "Negative integers unsupported in MrGram v1 wire format" }
+                writeHeader(out, 0, value)
+            }
+            is Int -> {
+                require(value >= 0) { "Negative integers unsupported in MrGram v1 wire format" }
+                writeHeader(out, 0, value.toLong())
+            }
+            is ByteArray -> {
+                writeHeader(out, 2, value.size.toLong())
+                out.write(value)
+            }
+            is String -> {
+                val utf8 = value.toByteArray(Charsets.UTF_8)
+                writeHeader(out, 3, utf8.size.toLong())
+                out.write(utf8)
+            }
+            is Boolean -> out.write(if (value) 0xF5 else 0xF4)
+            else -> throw IllegalArgumentException("Unsupported CBOR value type: ${value::class.java}")
+        }
+    }
+
+    private fun writeHeader(out: ByteArrayOutputStream, majorType: Int, value: Long) {
+        val mt = majorType shl 5
+        when {
+            value < 24 -> out.write(mt or value.toInt())
+            value <= 0xFFL -> {
+                out.write(mt or 24)
+                out.write(value.toInt())
+            }
+            value <= 0xFFFFL -> {
+                out.write(mt or 25)
+                out.write(((value ushr 8) and 0xFFL).toInt())
+                out.write((value and 0xFFL).toInt())
+            }
+            value <= 0xFFFFFFFFL -> {
+                out.write(mt or 26)
+                for (shift in intArrayOf(24, 16, 8, 0)) {
+                    out.write(((value ushr shift) and 0xFFL).toInt())
+                }
+            }
+            else -> {
+                out.write(mt or 27)
+                for (shift in intArrayOf(56, 48, 40, 32, 24, 16, 8, 0)) {
+                    out.write(((value ushr shift) and 0xFFL).toInt())
+                }
+            }
+        }
+    }
+
+    private fun decodeMap(bytes: ByteArray): Map<Int, Any> {
+        val reader = CborReader(bytes)
+        val initial = reader.readByte()
+        val major = (initial ushr 5) and 0x07
+        require(major == 5) { "Expected CBOR map (major type 5), got $major" }
+        val count = reader.readLength(initial and 0x1F).toInt()
+        val result = LinkedHashMap<Int, Any>(count)
+        repeat(count) {
+            val kInitial = reader.readByte()
+            require(((kInitial ushr 5) and 0x07) == 0) { "Map keys must be unsigned integers" }
+            val key = reader.readLength(kInitial and 0x1F).toInt()
+            val value = reader.readValue()
+            result[key] = value
+        }
+        require(!reader.hasRemaining()) { "Trailing bytes after CBOR map" }
+        return result
+    }
+
+    private class CborReader(private val data: ByteArray) {
+        private var pos = 0
+
+        fun hasRemaining(): Boolean = pos < data.size
+
+        fun readByte(): Int {
+            require(pos < data.size) { "Unexpected end of CBOR data" }
+            return data[pos++].toInt() and 0xFF
+        }
+
+        fun readBytes(count: Int): ByteArray {
+            require(count >= 0 && pos + count <= data.size) { "CBOR length out of bounds: $count" }
+            val out = data.copyOfRange(pos, pos + count)
+            pos += count
+            return out
+        }
+
+        fun readLength(additional: Int): Long = when {
+            additional < 24 -> additional.toLong()
+            additional == 24 -> readByte().toLong()
+            additional == 25 -> {
+                val b0 = readByte().toLong()
+                val b1 = readByte().toLong()
+                (b0 shl 8) or b1
+            }
+            additional == 26 -> {
+                var v = 0L
+                repeat(4) { v = (v shl 8) or readByte().toLong() }
+                v
+            }
+            additional == 27 -> {
+                var v = 0L
+                repeat(8) { v = (v shl 8) or readByte().toLong() }
+                v
+            }
+            else -> throw IllegalArgumentException("Unsupported CBOR additional info: $additional")
+        }
+
+        fun readValue(): Any {
+            val initial = readByte()
+            val major = (initial ushr 5) and 0x07
+            val add = initial and 0x1F
+            return when (major) {
+                0 -> readLength(add)
+                2 -> readBytes(readLength(add).toInt())
+                3 -> String(readBytes(readLength(add).toInt()), Charsets.UTF_8)
+                7 -> when (add) {
+                    20 -> false
+                    21 -> true
+                    else -> throw IllegalArgumentException("Unsupported CBOR simple value: $add")
+                }
+                else -> throw IllegalArgumentException("Unsupported CBOR major type: $major")
+            }
+        }
+    }
+
+    private fun Map<Int, Any>.requireLong(key: Int): Long =
+        (this[key] as? Long) ?: throw IllegalArgumentException("Missing or invalid uint field $key")
+
+    private fun Map<Int, Any>.requireBytes(key: Int): ByteArray =
+        (this[key] as? ByteArray) ?: throw IllegalArgumentException("Missing or invalid bytes field $key")
+
+    private fun Map<Int, Any>.requireString(key: Int): String =
+        (this[key] as? String) ?: throw IllegalArgumentException("Missing or invalid string field $key")
+
+    private fun Map<Int, Any>.requireBoolean(key: Int): Boolean =
+        (this[key] as? Boolean) ?: throw IllegalArgumentException("Missing or invalid boolean field $key")
+}

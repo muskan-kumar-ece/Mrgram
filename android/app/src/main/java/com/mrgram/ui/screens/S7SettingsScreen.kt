@@ -1,0 +1,264 @@
+package com.mrgram.ui.screens
+
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.mrgram.data.local.entities.BridgeConfigEntity
+import com.mrgram.data.local.entities.IdentityEntity
+import com.mrgram.data.repo.BridgeRepository
+import com.mrgram.data.repo.IdentityRepository
+import com.mrgram.data.repo.MeshRepository
+import com.mrgram.ui.theme.MrGramTheme
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+@HiltViewModel
+class S7ViewModel @Inject constructor(
+    private val identityRepository: IdentityRepository,
+    private val bridgeRepository: BridgeRepository,
+    private val meshRepository: MeshRepository,
+) : ViewModel() {
+    val identity: StateFlow<IdentityEntity?> = identityRepository.observeIdentity()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val config: StateFlow<BridgeConfigEntity> = bridgeRepository.observeConfig()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BridgeConfigEntity())
+
+    private val _backupMnemonic = MutableStateFlow<String?>(null)
+    val backupMnemonic: StateFlow<String?> = _backupMnemonic.asStateFlow()
+
+    fun revealBackupPhrase() {
+        viewModelScope.launch {
+            _backupMnemonic.value = identityRepository.getBackupMnemonic()
+        }
+    }
+
+    fun dismissBackupPhrase() {
+        _backupMnemonic.value = null
+    }
+
+    fun confirmBackupSaved() {
+        viewModelScope.launch {
+            identityRepository.confirmBackup()
+            _backupMnemonic.value = null
+        }
+    }
+
+    fun setCodedPhy(enabled: Boolean) {
+        viewModelScope.launch { bridgeRepository.updateBridgeSettings(codedPhyEnabled = enabled) }
+    }
+
+    fun setWifiDirectAuto(enabled: Boolean) {
+        viewModelScope.launch { bridgeRepository.updateBridgeSettings(wifiDirectAuto = enabled) }
+    }
+
+    fun clearDtnCache() {
+        viewModelScope.launch { meshRepository.clearDtnCache() }
+    }
+}
+
+@Composable
+fun S7SettingsScreen(
+    onOpenMyQr: () -> Unit,
+    onOpenLoraSetup: () -> Unit,
+    viewModel: S7ViewModel = hiltViewModel(),
+) {
+    val identity by viewModel.identity.collectAsState()
+    val config by viewModel.config.collectAsState()
+    val mnemonic by viewModel.backupMnemonic.collectAsState()
+    val ext = MrGramTheme.colors
+    val context = LocalContext.current
+    val codedPhySupported = remember(context) {
+        val bt = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        bt?.adapter?.isLeCodedPhySupported ?: false
+    }
+    var clearedNotice by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Settings & Keys", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+        // Profile + QR shortcut
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = ext.card),
+            border = BorderStroke(1.dp, ext.cardBorder),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(identity?.displayName ?: "No Identity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                identity?.handle?.let { Text("@$it", style = MaterialTheme.typography.bodySmall, color = ext.muted) }
+                Text(
+                    text = identity?.fingerprint ?: "—",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onOpenMyQr) { Text("Show My QR") }
+                    OutlinedButton(onClick = viewModel::revealBackupPhrase) {
+                        Text(if (identity?.backupConfirmed == true) "View Backup" else "Backup 12 Words")
+                    }
+                }
+                Surface(
+                    color = if (identity?.backupConfirmed == true) ext.successSoft else ext.warningSoft,
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        text = if (identity?.backupConfirmed == true) "12-word recovery backup confirmed" else "Backup not confirmed yet — save your 12 words!",
+                        color = if (identity?.backupConfirmed == true) ext.success else ext.warning,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
+        // Radio & Sync Settings
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = ext.card),
+            border = BorderStroke(1.dp, ext.cardBorder),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Radio & Privacy", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("BLE 5.0 Coded PHY (Long Range)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            if (codedPhySupported) "Supported on this device" else "Hardware unsupported — using standard 1M PHY",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.muted,
+                        )
+                    }
+                    Switch(checked = config.codedPhyEnabled && codedPhySupported, onCheckedChange = viewModel::setCodedPhy, enabled = codedPhySupported)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto Wi-Fi Direct for Files", style = MaterialTheme.typography.bodyMedium)
+                        Text("Upgrades > 32 KB payloads offline", style = MaterialTheme.typography.bodySmall, color = ext.muted)
+                    }
+                    Switch(checked = config.wifiDirectAuto, onCheckedChange = viewModel::setWifiDirectAuto)
+                }
+                Text(
+                    "Rotating Tag Window: ${config.tagWindowSec / 3600}h (Sealed Sender)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.muted,
+                )
+            }
+        }
+
+        // Utilities (Step 8 hooks visibly marked)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = ext.card),
+            border = BorderStroke(1.dp, ext.cardBorder),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { /* Wired in Step 8 */ }, enabled = false, modifier = Modifier.fillMaxWidth()) {
+                    Text("Pre-Trip Offline Sync (Step 8)")
+                }
+                OutlinedButton(onClick = onOpenLoraSetup, modifier = Modifier.fillMaxWidth()) {
+                    Text("External LoRa Transceiver (S12)")
+                }
+                OutlinedButton(
+                    onClick = {
+                        viewModel.clearDtnCache()
+                        clearedNotice = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Clear DTN Cache")
+                }
+                if (clearedNotice) {
+                    Text("DTN outbox cleared.", style = MaterialTheme.typography.bodySmall, color = ext.success)
+                }
+            }
+        }
+        Spacer(modifier = Modifier.padding(bottom = 16.dp))
+    }
+
+    mnemonic?.let { phrase ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissBackupPhrase,
+            title = { Text("12-Word Recovery Phrase") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Write these 12 words down offline in order. Anyone with these words can restore your MrGram identity.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.warning,
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = phrase.split(" ").mapIndexed { idx, w -> "${idx + 1}. $w" }.joinToString("   "),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = viewModel::confirmBackupSaved) {
+                    Text("I Saved It Offline")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissBackupPhrase) { Text("Close") }
+            },
+        )
+    }
+}

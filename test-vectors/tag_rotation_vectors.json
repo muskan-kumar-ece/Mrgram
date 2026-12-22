@@ -1,0 +1,59 @@
+{
+  "description": "MrGram v1 hourly HMAC-SHA256 dest_tag rotation and BLAKE3 channel hash vectors",
+  "window_seconds": 3600,
+  "shared_secret_hex": "97b4fb09347de525d9e0596fa8590ead29b8ba8ebd989d1706f7963b73eef749",
+  "dest_tags": [
+    {
+      "unix_time_sec": 0,
+      "window": 0,
+      "dest_tag_hex": "50b2b65d251676dd9bcb1b32"
+    },
+    {
+      "unix_time_sec": 3599,
+      "window": 0,
+      "dest_tag_hex": "50b2b65d251676dd9bcb1b32"
+    },
+    {
+      "unix_time_sec": 3600,
+      "window": 1,
+      "dest_tag_hex": "240718551a58870ab298bc72"
+    },
+    {
+      "unix_time_sec": 7199,
+      "window": 1,
+      "dest_tag_hex": "240718551a58870ab298bc72"
+    },
+    {
+      "unix_time_sec": 7200,
+      "window": 2,
+      "dest_tag_hex": "04300f8c03728200fd04fbc4"
+    },
+    {
+      "unix_time_sec": 1797916200,
+      "window": 499421,
+      "dest_tag_hex": "f7b3efabd81dedf27fc27a7a"
+    }
+  ],
+  "channel_tags": [
+    {
+      "input": "#main-stage",
+      "normalized": "main-stage",
+      "topic_hash_hex": "643a58271e258817028961f2"
+    },
+    {
+      "input": "  Main-Stage  ",
+      "normalized": "main-stage",
+      "topic_hash_hex": "643a58271e258817028961f2"
+    },
+    {
+      "input": "medical-tent",
+      "normalized": "medical-tent",
+      "topic_hash_hex": "1893fcb6ea04ab6ed2eb2c3c"
+    },
+    {
+      "input": "rescue-updates",
+      "normalized": "rescue-updates",
+      "topic_hash_hex": "5980c37900f42a04af6ec95a"
+    }
+  ]
+}
