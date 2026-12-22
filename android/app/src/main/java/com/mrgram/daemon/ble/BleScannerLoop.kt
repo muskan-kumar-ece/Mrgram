@@ -64,7 +64,7 @@ class BleScannerLoop @Inject constructor(
                 val parsed = mfgBytes?.let { BleAdvertPayload.decode(it) } ?: return
                 val nowMs = System.currentTimeMillis()
                 val nodeId = parsed.nodeIdHex
-                registry.onPeerSeen(
+                val isNew = registry.onPeerSeen(
                     ephemeralNodeId = nodeId,
                     bluetoothAddress = device.address,
                     rssi = r.rssi,
@@ -72,16 +72,18 @@ class BleScannerLoop @Inject constructor(
                     bridgeHopCount = parsed.bridgeHopCount,
                     nowMs = nowMs,
                 )
-                onPeerDiscovered(
-                    NearbyPeer(
-                        ephemeralNodeId = nodeId,
-                        bluetoothAddress = device.address,
-                        rssi = r.rssi,
-                        isBridge = parsed.isBridge,
-                        bridgeHopCount = parsed.bridgeHopCount,
-                        lastSeenMs = nowMs,
+                if (isNew) {
+                    onPeerDiscovered(
+                        NearbyPeer(
+                            ephemeralNodeId = nodeId,
+                            bluetoothAddress = device.address,
+                            rssi = r.rssi,
+                            isBridge = parsed.isBridge,
+                            bridgeHopCount = parsed.bridgeHopCount,
+                            lastSeenMs = nowMs,
+                        )
                     )
-                )
+                }
             }
 
             override fun onScanFailed(errorCode: Int) {

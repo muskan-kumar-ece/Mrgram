@@ -122,11 +122,11 @@ fun GlobalStatusStrip(
                                 triggered = true
                                 onSosTriggered()
                             }
-                            tryAwaitRelease()
+                            val released = tryAwaitRelease()
                             animJob.cancel()
                             val heldMs = System.currentTimeMillis() - startedAt
                             scope.launch { holdProgress.snapTo(0f) }
-                            if (!triggered && !SosGestureConfig.shouldTriggerSos(heldMs)) {
+                            if (released && !triggered && !SosGestureConfig.shouldTriggerSos(heldMs)) {
                                 showHint = true
                             }
                         }

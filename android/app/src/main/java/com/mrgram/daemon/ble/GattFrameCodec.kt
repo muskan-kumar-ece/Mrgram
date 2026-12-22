@@ -84,6 +84,7 @@ object GattFrameCodec {
 class GattFrameReassembler(
     private val maxFrameBytes: Int = BleConstants.MAX_FRAME_BYTES,
     private val timeoutMs: Long = BleConstants.FRAME_REASSEMBLY_TIMEOUT_MS,
+    private val maxInFlightFrames: Int = MAX_INFLIGHT_FRAMES,
 ) {
     private data class InFlightKey(val peerKey: String, val frameId: Int)
 
@@ -108,7 +109,13 @@ class GattFrameReassembler(
             // Frame ID recycled mid-flight with different chunk count; reset cleanly.
             frames.remove(key)
         }
-        val frame = frames.getOrPut(key) { InFlightFrame(header.total, nowMs) }
+        val frame = frames.getOrPut(key) {
+            if (frames.size >= maxInFlightFrames) {
+                val oldestKey = frames.entries.minByOrNull { it.value.createdAtMs }?.key
+                if (oldestKey != null) frames.remove(oldestKey)
+            }
+            InFlightFrame(header.total, nowMs)
+        }
         frame.createdAtMs = nowMs
 
         if (header.seq in frame.chunks) {
@@ -133,6 +140,10 @@ class GattFrameReassembler(
             return out.toByteArray()
         }
         return null
+    }
+
+    companion object {
+        const val MAX_INFLIGHT_FRAMES = 16
     }
 
     @Synchronized

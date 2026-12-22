@@ -16,11 +16,13 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.mrgram.MainActivity
 import com.mrgram.daemon.ble.BleAdvertiserLoop
 import com.mrgram.daemon.ble.BleConstants
 import com.mrgram.daemon.ble.BleScannerLoop
 import com.mrgram.daemon.ble.GattTransport
+import com.mrgram.daemon.ble.OutboundDeliveryTracker
 import com.mrgram.daemon.ble.PeerRegistry
 import com.mrgram.data.local.dao.IdentityDao
 import com.mrgram.data.local.dao.MessageDao
@@ -29,8 +31,10 @@ import com.mrgram.ui.navigation.PermissionChecker
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
@@ -39,9 +43,10 @@ import javax.inject.Inject
 
 /**
  * Persistent Android Foreground Service hosting MrGram's Step 2 BLE mesh loops:
- * - Loop 1: Hardware-filtered BLE Advertiser + Scanner + 45s stale pruning
- * - GATT Server + serialized Client transport
+ * - Loop 1: Hardware-filtered BLE Advertiser (hourly ephemeral ID rotation) + Scanner + 45s prune
+ * - GATT Server + serialized Client transport with TX notification ACK fast-path
  * - DirectMessageEngine (1-hop E2EE MSG / ACK / seen_packets deduplication)
+ * - Conflated multi-peer outbound flush worker (prevents wrong-peer blackholes & scan stampedes)
  */
 @AndroidEntryPoint
 class MeshDaemonService : Service() {
@@ -56,8 +61,11 @@ class MeshDaemonService : Service() {
     @Inject lateinit var messageDao: MessageDao
 
     private val peerRegistry = PeerRegistry()
+    private val deliveryTracker = OutboundDeliveryTracker()
+    private val flushSignal = Channel<Unit>(Channel.CONFLATED)
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loopsActive = false
+    private var rotateJob: Job? = null
 
     private val btStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -67,11 +75,12 @@ class MeshDaemonService : Service() {
                 BluetoothAdapter.STATE_ON -> {
                     meshRepository.setBluetoothEnabled(true)
                     startRadioLoopsIfAllowed()
+                    requestFlush()
                 }
                 BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
                     meshRepository.setBluetoothEnabled(false)
                     stopRadioLoops()
-                    updateNotification(0, btEnabled = false)
+                    updateMeshNotification(0, btEnabled = false)
                 }
             }
         }
@@ -79,14 +88,26 @@ class MeshDaemonService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
-        registerReceiver(btStateReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
+        createNotificationChannels()
+        ContextCompat.registerReceiver(
+            this,
+            btStateReceiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+
+        // Single conflated worker prevents scan-callback coroutine stampedes
+        serviceScope.launch {
+            for (ignored in flushSignal) {
+                flushPendingOutbound()
+            }
+        }
 
         // Observe live peer list and propagate to MeshRepository + foreground notification
         serviceScope.launch {
             peerRegistry.peers.collectLatest { peers ->
                 meshRepository.updateNearbyPeers(peers)
-                updateNotification(peers.size, btEnabled = isBluetoothEnabled())
+                updateMeshNotification(peers.size, btEnabled = isBluetoothEnabled())
             }
         }
 
@@ -97,21 +118,33 @@ class MeshDaemonService : Service() {
                     rawBytes = frame.payload,
                     fromPeerLabel = "BLE ${frame.deviceAddress.takeLast(5)}",
                 )
-                if (result is IncomingPacketResult.MessageReceived) {
-                    // Best-effort 1-hop ACK return over GATT
-                    serviceScope.launch {
-                        gattTransport.sendPacket(frame.deviceAddress, result.ackWireBytes)
+                when (result) {
+                    is IncomingPacketResult.MessageReceived -> {
+                        if (!result.isDuplicateMsg) {
+                            postIncomingMessageNotification(result.message.chatId, result.senderName, result.message.bodyOrMediaRef)
+                        }
+                        // Fast path: notify ACK on open GATT Server link; fallback to reverse connectGatt
+                        serviceScope.launch {
+                            val notified = gattTransport.sendNotification(frame.deviceAddress, result.ackWireBytes)
+                            if (!notified) {
+                                gattTransport.sendPacket(frame.deviceAddress, result.ackWireBytes, awaitAckWindowMs = 0L)
+                            }
+                        }
                     }
+                    is IncomingPacketResult.AckApplied -> {
+                        deliveryTracker.markDelivered(result.msgId)
+                    }
+                    IncomingPacketResult.Dropped -> Unit
                 }
             }
         }
 
-        // Periodic seen_packets cleanup + outbound retry sweep when peers are nearby
+        // Periodic seen_packets cleanup + outbound retry sweep
         serviceScope.launch {
             while (isActive) {
                 delay(OUTBOUND_SWEEP_INTERVAL_MS)
                 directMessageEngine.pruneOldSeenPackets()
-                flushPendingOutbound()
+                requestFlush()
             }
         }
     }
@@ -124,7 +157,7 @@ class MeshDaemonService : Service() {
         }
 
         val startedForeground = runCatching {
-            val notification = buildNotification(peerRegistry.peers.value.size, isBluetoothEnabled())
+            val notification = buildMeshNotification(peerRegistry.peers.value.size, isBluetoothEnabled())
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     BleConstants.NOTIFICATION_ID,
@@ -149,7 +182,7 @@ class MeshDaemonService : Service() {
         startRadioLoopsIfAllowed()
 
         if (intent?.action == ACTION_FLUSH_OUTBOUND) {
-            serviceScope.launch { flushPendingOutbound() }
+            requestFlush()
         }
         return START_STICKY
     }
@@ -157,6 +190,7 @@ class MeshDaemonService : Service() {
     override fun onDestroy() {
         runCatching { unregisterReceiver(btStateReceiver) }
         stopRadioLoops()
+        flushSignal.close()
         meshRepository.setMeshRunning(false)
         meshRepository.updateNearbyPeers(emptyList())
         serviceScope.cancel()
@@ -165,19 +199,34 @@ class MeshDaemonService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun requestFlush() {
+        flushSignal.trySend(Unit)
+    }
+
     private fun startRadioLoopsIfAllowed() {
         if (loopsActive || !permissionChecker.snapshot().canEnterMesh || !isBluetoothEnabled()) return
         loopsActive = true
         gattTransport.startServer()
         advertiserLoop.start(peerRegistry.currentEphemeralNodeId())
+        rotateJob?.cancel()
+        rotateJob = serviceScope.launch {
+            while (isActive) {
+                delay(BleConstants.NODE_ID_ROTATE_INTERVAL_MS)
+                if (loopsActive && isBluetoothEnabled()) {
+                    advertiserLoop.start(peerRegistry.currentEphemeralNodeId())
+                }
+            }
+        }
         scannerLoop.start(serviceScope, peerRegistry) {
-            // Wake outbound retry promptly when a new MrGram peer appears
-            serviceScope.launch { flushPendingOutbound() }
+            // Fires only on newly discovered peers (or after 45s prune expiry)
+            requestFlush()
         }
     }
 
     private fun stopRadioLoops() {
         loopsActive = false
+        rotateJob?.cancel()
+        rotateJob = null
         advertiserLoop.stop()
         scannerLoop.stop()
         gattTransport.stopServer()
@@ -189,15 +238,28 @@ class MeshDaemonService : Service() {
         if (peers.isEmpty() || !isBluetoothEnabled()) return
         val myUid = identityDao.getIdentity()?.uid ?: return
         val pending = messageDao.getPendingOutbound(myUid)
+        deliveryTracker.retainOnly(pending.map { it.msgId }.toSet())
         if (pending.isEmpty()) return
 
+        val nowMs = System.currentTimeMillis()
+        val nowSec = nowMs / 1000L
+
         for (msg in pending) {
-            val frame = directMessageEngine.buildWireBytesForMessage(msg) ?: continue
-            for (peer in peers) {
+            val targetPeers = deliveryTracker.selectPeersToAttempt(msg.msgId, peers, nowMs)
+            if (targetPeers.isEmpty()) continue
+
+            val frame = deliveryTracker.getCachedFrame(msg.msgId, nowSec)
+                ?: directMessageEngine.buildWireBytesForMessage(msg, nowSec)?.also {
+                    deliveryTracker.cacheFrame(msg.msgId, nowSec, it)
+                }
+                ?: continue
+
+            // Try ALL eligible discovered peers so a closer third phone cannot blackhole Bob's message
+            for (peer in targetPeers) {
+                deliveryTracker.recordAttempt(msg.msgId, peer.ephemeralNodeId, nowMs)
                 val sent = gattTransport.sendPacket(peer.bluetoothAddress, frame.wireBytes)
                 if (sent) {
-                    directMessageEngine.markRelayed(msg.msgId, "Peer #${peer.ephemeralNodeId.take(4)}")
-                    break
+                    directMessageEngine.markRelayed(msg.msgId, "Peer #${peer.ephemeralNodeId.take(4)}", nowSec)
                 }
             }
         }
@@ -207,9 +269,9 @@ class MeshDaemonService : Service() {
         (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter?.isEnabled ?: false
     }.getOrDefault(false)
 
-    private fun createNotificationChannel() {
+    private fun createNotificationChannels() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val channel = NotificationChannel(
+        val meshChannel = NotificationChannel(
             BleConstants.NOTIFICATION_CHANNEL_ID,
             "MrGram Mesh Service",
             NotificationManager.IMPORTANCE_LOW,
@@ -217,15 +279,42 @@ class MeshDaemonService : Service() {
             description = "Keeps offline Bluetooth mesh discovery and relay active."
             setShowBadge(false)
         }
-        nm.createNotificationChannel(channel)
+        val msgChannel = NotificationChannel(
+            MESSAGES_CHANNEL_ID,
+            "MrGram Messages",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Incoming encrypted mesh messages."
+        }
+        nm.createNotificationChannel(meshChannel)
+        nm.createNotificationChannel(msgChannel)
     }
 
-    private fun updateNotification(peerCount: Int, btEnabled: Boolean) {
+    private fun updateMeshNotification(peerCount: Int, btEnabled: Boolean) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(BleConstants.NOTIFICATION_ID, buildNotification(peerCount, btEnabled))
+        runCatching { nm.notify(BleConstants.NOTIFICATION_ID, buildMeshNotification(peerCount, btEnabled)) }
     }
 
-    private fun buildNotification(peerCount: Int, btEnabled: Boolean): Notification {
+    private fun postIncomingMessageNotification(chatId: String, senderName: String, body: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val launchIntent = PendingIntent.getActivity(
+            this,
+            chatId.hashCode(),
+            Intent(this, MainActivity::class.java).putExtra("chat_id", chatId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(this, MESSAGES_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(senderName)
+            .setContentText(body.take(120))
+            .setContentIntent(launchIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        runCatching { nm.notify(MESSAGE_NOTIF_BASE_ID + (chatId.hashCode() and 0x0FFF), notification) }
+    }
+
+    private fun buildMeshNotification(peerCount: Int, btEnabled: Boolean): Notification {
         val launchIntent = PendingIntent.getActivity(
             this,
             0,
@@ -250,6 +339,8 @@ class MeshDaemonService : Service() {
 
     companion object {
         private const val TAG = "MeshDaemonService"
+        private const val MESSAGES_CHANNEL_ID = "mrgram_messages"
+        private const val MESSAGE_NOTIF_BASE_ID = 2000
         const val ACTION_FLUSH_OUTBOUND = "com.mrgram.action.FLUSH_OUTBOUND"
         private const val OUTBOUND_SWEEP_INTERVAL_MS = 15_000L
     }

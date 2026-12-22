@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -23,6 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -53,8 +55,9 @@ object ChunkedGattSender {
  *
  * Guarantees:
  * - Only one outbound GATT connection/write sequence runs at a time (Mutex prevents dropped Android ops).
+ * - AtomicReference protects pending callbacks across coroutine & Android Binder threads.
+ * - Supports fast TX_CHAR_UUID notification ACK return on the already-open GATT session.
  * - Always closes BluetoothGatt on finish, disconnect, timeout, or error (prevents 32-client leak).
- * - Reassembles frames up to 32 KB even at default ATT MTU 23.
  */
 @Singleton
 class GattTransport @Inject constructor(
@@ -64,6 +67,8 @@ class GattTransport @Inject constructor(
     private val serverReassembler = GattFrameReassembler()
     private val clientReassembler = GattFrameReassembler()
     private val subscribedDevices = ConcurrentHashMap<String, BluetoothDevice>()
+    private val serverPeerMtus = ConcurrentHashMap<String, Int>()
+    private val pendingNotify = AtomicReference<CompletableDeferred<Boolean>?>(null)
 
     private var gattServer: BluetoothGattServer? = null
     private var txCharacteristic: BluetoothGattCharacteristic? = null
@@ -108,8 +113,21 @@ class GattTransport @Inject constructor(
                 val dev = device ?: return
                 if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     subscribedDevices.remove(dev.address)
+                    serverPeerMtus.remove(dev.address)
                     serverReassembler.clearPeer(dev.address)
+                    pendingNotify.getAndSet(null)?.complete(false)
                 }
+            }
+
+            override fun onMtuChanged(device: BluetoothDevice?, mtu: Int) {
+                val dev = device ?: return
+                if (mtu >= BleConstants.DEFAULT_ATT_MTU) {
+                    serverPeerMtus[dev.address] = mtu
+                }
+            }
+
+            override fun onNotificationSent(device: BluetoothDevice?, status: Int) {
+                pendingNotify.getAndSet(null)?.complete(status == BluetoothGatt.GATT_SUCCESS)
             }
 
             override fun onDescriptorWriteRequest(
@@ -175,6 +193,8 @@ class GattTransport @Inject constructor(
     @SuppressLint("MissingPermission")
     fun stopServer() {
         subscribedDevices.clear()
+        serverPeerMtus.clear()
+        pendingNotify.getAndSet(null)?.complete(false)
         txCharacteristic = null
         val srv = gattServer
         gattServer = null
@@ -184,11 +204,38 @@ class GattTransport @Inject constructor(
     }
 
     /**
-     * Attempts to send a framed packet to a remote BLE peripheral over GATT Client.
-     * Fully serialized by sendMutex so concurrent sends never collide.
+     * Fast ACK return path: notifies a subscribed central over the already-open GATT Server link,
+     * avoiding reverse connectGatt() failures against randomized Android BLE central addresses.
      */
     @SuppressLint("MissingPermission")
-    suspend fun sendPacket(deviceAddress: String, payload: ByteArray): Boolean = sendMutex.withLock {
+    suspend fun sendNotification(deviceAddress: String, payload: ByteArray): Boolean = sendMutex.withLock {
+        val server = gattServer ?: return false
+        val txChar = txCharacteristic ?: return false
+        val device = subscribedDevices[deviceAddress] ?: return false
+        val mtu = serverPeerMtus[deviceAddress] ?: BleConstants.DEFAULT_ATT_MTU
+
+        ChunkedGattSender.sendAll(payload, mtu) { chunk ->
+            val sent = CompletableDeferred<Boolean>()
+            pendingNotify.set(sent)
+            val initiated = notifyCharacteristicCompat(server, device, txChar, chunk)
+            if (!initiated) {
+                pendingNotify.compareAndSet(sent, null)
+                return@sendAll false
+            }
+            withTimeoutOrNull(BleConstants.GATT_OP_TIMEOUT_MS) { sent.await() } ?: false
+        }
+    }
+
+    /**
+     * Attempts to send a framed packet to a remote BLE peripheral over GATT Client.
+     * Subscribes to TX_CHAR_UUID notifications first so ACKs can return on the same session.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun sendPacket(
+        deviceAddress: String,
+        payload: ByteArray,
+        awaitAckWindowMs: Long = ACK_NOTIFY_WAIT_MS,
+    ): Boolean = sendMutex.withLock {
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return false
         val adapter = manager.adapter ?: return false
         if (!adapter.isEnabled) return false
@@ -198,14 +245,17 @@ class GattTransport @Inject constructor(
         val connected = CompletableDeferred<Boolean>()
         val mtuReady = CompletableDeferred<Int>()
         val servicesReady = CompletableDeferred<Boolean>()
-        var pendingWrite: CompletableDeferred<Boolean>? = null
+        val descriptorReady = CompletableDeferred<Boolean>()
+        val ackArrived = CompletableDeferred<Unit>()
+        val pendingWrite = AtomicReference<CompletableDeferred<Boolean>?>(null)
         var negotiatedMtu = BleConstants.DEFAULT_ATT_MTU
 
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt?, status: Int, newState: Int) {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     connected.complete(false)
-                    pendingWrite?.complete(false)
+                    pendingWrite.getAndSet(null)?.complete(false)
+                    descriptorReady.complete(false)
                     return
                 }
                 when (newState) {
@@ -213,7 +263,8 @@ class GattTransport @Inject constructor(
                     BluetoothProfile.STATE_DISCONNECTED -> {
                         connected.complete(false)
                         servicesReady.complete(false)
-                        pendingWrite?.complete(false)
+                        descriptorReady.complete(false)
+                        pendingWrite.getAndSet(null)?.complete(false)
                     }
                 }
             }
@@ -229,12 +280,20 @@ class GattTransport @Inject constructor(
                 servicesReady.complete(status == BluetoothGatt.GATT_SUCCESS)
             }
 
+            override fun onDescriptorWrite(
+                gatt: BluetoothGatt?,
+                descriptor: BluetoothGattDescriptor?,
+                status: Int,
+            ) {
+                descriptorReady.complete(status == BluetoothGatt.GATT_SUCCESS)
+            }
+
             override fun onCharacteristicWrite(
                 gatt: BluetoothGatt?,
                 characteristic: BluetoothGattCharacteristic?,
                 status: Int,
             ) {
-                pendingWrite?.complete(status == BluetoothGatt.GATT_SUCCESS)
+                pendingWrite.getAndSet(null)?.complete(status == BluetoothGatt.GATT_SUCCESS)
             }
 
             @Suppress("DEPRECATION")
@@ -247,6 +306,7 @@ class GattTransport @Inject constructor(
                     val complete = clientReassembler.onChunk(deviceAddress, value)
                     if (complete != null) {
                         _incomingFrames.tryEmit(IncomingGattFrame(deviceAddress, complete))
+                        ackArrived.complete(Unit)
                     }
                 }
             }
@@ -259,6 +319,7 @@ class GattTransport @Inject constructor(
                 val complete = clientReassembler.onChunk(deviceAddress, value)
                 if (complete != null) {
                     _incomingFrames.tryEmit(IncomingGattFrame(deviceAddress, complete))
+                    ackArrived.complete(Unit)
                 }
             }
         }
@@ -275,27 +336,54 @@ class GattTransport @Inject constructor(
             val isConnected = withTimeoutOrNull(BleConstants.GATT_OP_TIMEOUT_MS) { connected.await() } ?: false
             if (!isConnected) return false
 
-            runCatching { gatt.requestMtu(BleConstants.TARGET_ATT_MTU) }
-            val mtu = withTimeoutOrNull(3_000L) { mtuReady.await() } ?: BleConstants.DEFAULT_ATT_MTU
+            val mtuRequested = runCatching { gatt.requestMtu(BleConstants.TARGET_ATT_MTU) }.getOrDefault(false)
+            val mtu = if (mtuRequested) {
+                withTimeoutOrNull(3_000L) { mtuReady.await() } ?: BleConstants.DEFAULT_ATT_MTU
+            } else {
+                BleConstants.DEFAULT_ATT_MTU
+            }
 
             if (!gatt.discoverServices()) return false
             val discovered = withTimeoutOrNull(BleConstants.GATT_OP_TIMEOUT_MS) { servicesReady.await() } ?: false
             if (!discovered) return false
 
-            val rxChar = gatt.getService(BleConstants.MRGRAM_SERVICE_UUID)
-                ?.getCharacteristic(BleConstants.RX_CHAR_UUID) ?: return false
+            val service = gatt.getService(BleConstants.MRGRAM_SERVICE_UUID) ?: return false
+            val rxChar = service.getCharacteristic(BleConstants.RX_CHAR_UUID) ?: return false
 
-            ChunkedGattSender.sendAll(payload, mtu) { chunk ->
+            // Best-effort subscribe to TX notifications so remote peer can return ACK immediately
+            val txChar = service.getCharacteristic(BleConstants.TX_CHAR_UUID)
+            val cccd = txChar?.getDescriptor(BleConstants.CCCD_UUID)
+            val subscribed = if (txChar != null && cccd != null) {
+                val localOk = runCatching { gatt.setCharacteristicNotification(txChar, true) }.getOrDefault(false)
+                if (localOk && writeDescriptorCompat(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)) {
+                    withTimeoutOrNull(2_000L) { descriptorReady.await() } ?: false
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+
+            val allSent = ChunkedGattSender.sendAll(payload, mtu) { chunk ->
                 val writeDone = CompletableDeferred<Boolean>()
-                pendingWrite = writeDone
+                pendingWrite.set(writeDone)
                 val initiated = writeCharacteristicCompat(gatt, rxChar, chunk)
-                if (!initiated) return@sendAll false
+                if (!initiated) {
+                    pendingWrite.compareAndSet(writeDone, null)
+                    return@sendAll false
+                }
                 withTimeoutOrNull(BleConstants.GATT_OP_TIMEOUT_MS) { writeDone.await() } ?: false
             }
+
+            if (allSent && subscribed && awaitAckWindowMs > 0L) {
+                withTimeoutOrNull(awaitAckWindowMs) { ackArrived.await() }
+            }
+            allSent
         } catch (e: Exception) {
             Log.w(TAG, "GATT send failed to $deviceAddress", e)
             false
         } finally {
+            pendingWrite.getAndSet(null)?.complete(false)
             clientReassembler.clearPeer(deviceAddress)
             runCatching {
                 gatt?.disconnect()
@@ -315,14 +403,42 @@ class GattTransport @Inject constructor(
             characteristic,
             value,
             BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
-        ) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+        ) == BluetoothStatusCodes.SUCCESS
     } else {
         characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         characteristic.value = value
         gatt.writeCharacteristic(characteristic)
     }
 
+    @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission")
+    private fun writeDescriptorCompat(
+        gatt: BluetoothGatt,
+        descriptor: BluetoothGattDescriptor,
+        value: ByteArray,
+    ): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
+    } else {
+        descriptor.value = value
+        gatt.writeDescriptor(descriptor)
+    }
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission")
+    private fun notifyCharacteristicCompat(
+        server: BluetoothGattServer,
+        device: BluetoothDevice,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray,
+    ): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        server.notifyCharacteristicChanged(device, characteristic, false, value) == BluetoothStatusCodes.SUCCESS
+    } else {
+        characteristic.value = value
+        server.notifyCharacteristicChanged(device, characteristic, false)
+    }
+
     companion object {
         private const val TAG = "GattTransport"
+        private const val ACK_NOTIFY_WAIT_MS = 1_200L
     }
 }

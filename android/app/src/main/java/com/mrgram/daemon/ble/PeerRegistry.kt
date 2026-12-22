@@ -47,7 +47,8 @@ class PeerRegistry(
         isBridge: Boolean,
         bridgeHopCount: Int,
         nowMs: Long = System.currentTimeMillis(),
-    ) {
+    ): Boolean {
+        val isNew = ephemeralNodeId !in peersByNodeId
         peersByNodeId[ephemeralNodeId] = NearbyPeer(
             ephemeralNodeId = ephemeralNodeId,
             bluetoothAddress = bluetoothAddress,
@@ -57,6 +58,7 @@ class PeerRegistry(
             lastSeenMs = nowMs,
         )
         emitSorted()
+        return isNew
     }
 
     @Synchronized

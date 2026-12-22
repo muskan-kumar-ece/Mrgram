@@ -339,17 +339,17 @@ Use this matrix during QA and before declaring any milestone complete:
 > **Instructions for Agents:** Update this table immediately when any task or step passes its exit gate. On resume or restart, read this table first to know the exact ground truth.
 
 ```yaml
-current_phase: "Step 2 Implemented (Automated Gates Passing; Physical 2-Phone QA Pending)"
+current_phase: "Step 2 Hardened (Audit Fixes S2-H1–S2-H6 Passing; Physical 2-Phone QA Pending)"
 active_step: "Step 2 — Foreground Service & 1-Hop BLE Chat"
 next_exact_task: "Run 2-phone Airplane Mode + BT ON QA gate (S4, S6, S8, 10m screen-lock soak), then plan Step 3"
 blocking_issues: "None (physical Android phones required for real BLE radio & 10-min screen-lock exit gate)"
-last_verified_gate: "Step 2 Automated Gate PASSED (2026-12-22): TS 7/7, Android 36/36, assembleDebug APK built"
+last_verified_gate: "Step 2 Audit Hardening Gate PASSED (2026-12-22): TS 7/7, Android 41/41, assembleDebug APK built"
 ```
 
 | Step | Title | Target Screens | Status | Verified Date | Notes / Commit Ref |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Step 1** | Crypto Core, Test Vectors, SQLite & Onboarding | `S1`, `S2`, `S3`, `S7` (Backup), `S9` | `[~] Automated Pass (Hardened)` | 2026-12-22 | Commit `5901a02` — TS 7/7, Android 29/29 |
-| **Step 2** | Foreground Service & 1-Hop BLE Chat | `GlobalStrip`, `BottomNav`, `S4`, `S6`, `S8` | `[~] Automated Pass (Device QA Pending)` | 2026-12-22 | TS 7/7, Android 36/36 (BLE framing, MTU 23 20KB, 1-hop E2EE MSG/ACK, 45s prune), `app-debug.apk` built |
+| **Step 2** | Foreground Service & 1-Hop BLE Chat | `GlobalStrip`, `BottomNav`, `S4`, `S6`, `S8` | `[~] Automated Pass (Hardened)` | 2026-12-22 | TS 7/7, Android 41/41 (multi-peer tracker, TX notify ACK, conflated flush, frame cap, S4/S8 VMs), `app-debug.apk` built |
 | **Step 3** | Multi-Hop Mesh, Crowd Channels & SOS | `S5`, `S10` | `[ ] Pending` | — | — |
 | **Step 4** | Cloud Relay Server & Single-Bridge Flow | `S6` (Bridge Quotas), `S8` | `[ ] Pending` | — | — |
 | **Step 5** | Dual-Bridge Reachability Leases & Route Trace | `S8` (5-Stage Ticks), `S11` | `[ ] Pending` | — | — |

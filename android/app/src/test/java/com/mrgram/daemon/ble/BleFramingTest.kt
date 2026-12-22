@@ -106,4 +106,57 @@ class BleFramingTest {
         assertEquals(2, reg.pruneStale(nowMs = 55_100L))
         assertTrue(reg.peers.value.isEmpty())
     }
+
+    @Test
+    fun `PeerRegistry onPeerSeen returns true only for newly discovered or re-appearing peers`() {
+        val reg = PeerRegistry(staleTimeoutMs = 45_000L)
+        assertTrue(reg.onPeerSeen("PEER1", "AA:BB", -60, false, 0, nowMs = 1_000L))
+        assertFalse(reg.onPeerSeen("PEER1", "AA:BB", -58, false, 0, nowMs = 2_000L))
+        assertEquals(1, reg.pruneStale(nowMs = 48_000L))
+        assertTrue(reg.onPeerSeen("PEER1", "AA:BB", -61, false, 0, nowMs = 49_000L))
+    }
+
+    @Test
+    fun `GattFrameReassembler caps active partial frames at MAX_INFLIGHT_FRAMES`() {
+        val data = ByteArray(100) { it.toByte() }
+        val reassembler = GattFrameReassembler(maxInFlightFrames = 4)
+        for (frameId in 0 until 10) {
+            val chunk = GattFrameCodec.split(data, attMtu = 23, frameId = frameId)[0]
+            assertNull(reassembler.onChunk("noisyPeer", chunk, nowMs = 1_000L + frameId))
+        }
+        assertEquals(4, reassembler.activeFrameCount())
+    }
+
+    @Test
+    fun `OutboundDeliveryTracker delivers to both Charlie and Bob, caches hourly frame, and backs off`() {
+        val tracker = OutboundDeliveryTracker(retryBackoffMs = 15_000L)
+        val charlie = NearbyPeer("CHARLIE", "00:CC", -50, false, 0, 1_000L)
+        val bob = NearbyPeer("BOB", "00:BB", -65, false, 0, 1_000L)
+        val peers = listOf(charlie, bob)
+
+        // Initially both peers eligible (Charlie closer does NOT hide Bob)
+        val initial = tracker.selectPeersToAttempt("m1", peers, nowMs = 1_000L)
+        assertEquals(listOf("CHARLIE", "BOB"), initial.map { it.ephemeralNodeId })
+
+        // Attempt Charlie only -> Bob is STILL immediately eligible
+        tracker.recordAttempt("m1", "CHARLIE", nowMs = 1_000L)
+        val remaining = tracker.selectPeersToAttempt("m1", peers, nowMs = 1_500L)
+        assertEquals(listOf("BOB"), remaining.map { it.ephemeralNodeId })
+
+        // Attempt Bob too -> neither eligible until 15s backoff passes
+        tracker.recordAttempt("m1", "BOB", nowMs = 1_500L)
+        assertTrue(tracker.selectPeersToAttempt("m1", peers, nowMs = 10_000L).isEmpty())
+        assertEquals(2, tracker.selectPeersToAttempt("m1", peers, nowMs = 17_000L).size)
+
+        // Cached frame reused within same hour, invalidated next hour
+        val frame = com.mrgram.daemon.OutboundFrame("m1", "p1", byteArrayOf(1, 2, 3))
+        tracker.cacheFrame("m1", nowSec = 3600L, frame = frame)
+        assertNotNull(tracker.getCachedFrame("m1", nowSec = 7199L))
+        assertNull(tracker.getCachedFrame("m1", nowSec = 7200L))
+
+        // markDelivered clears tracker state
+        tracker.markDelivered("m1")
+        assertNull(tracker.getCachedFrame("m1", nowSec = 3600L))
+        assertEquals(2, tracker.selectPeersToAttempt("m1", peers, nowMs = 1_500L).size)
+    }
 }

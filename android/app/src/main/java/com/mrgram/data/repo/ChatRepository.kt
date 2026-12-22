@@ -65,14 +65,16 @@ class ChatRepository @Inject constructor(
                 lastMessagePreview = latest?.bodyOrMediaRef ?: "QR-verified · Start encrypted chat",
                 lastTimestampSec = latest?.timestamp,
                 unreadCount = unread,
-                reachabilityLabel = if (hasDirectPeers) "Direct BT" else "DTN Queued",
+                reachabilityLabel = if (hasDirectPeers) "BT Mesh" else "DTN Queued",
                 isDirectlyReachable = hasDirectPeers,
             )
         }.sortedByDescending { it.lastTimestampSec ?: 0L }
     }
 
     suspend fun sendDirectText(contactId: String, text: String): String {
-        val frame = directMessageEngine.prepareOutboundText(contactId, text)
+        val frame = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            directMessageEngine.prepareOutboundText(contactId, text)
+        }
         daemonController.notifyOutboundQueued(frame.msgId)
         return frame.msgId
     }
