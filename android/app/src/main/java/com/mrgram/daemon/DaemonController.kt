@@ -16,6 +16,9 @@ import javax.inject.Singleton
 interface DaemonController {
     fun ensureMeshRunning()
     fun notifyOutboundQueued(msgId: String) {}
+    fun enqueueRoutedFrame(frame: OutboundFrame) {
+        notifyOutboundQueued(frame.msgId)
+    }
     fun isRunning(): Boolean
 }
 
@@ -24,6 +27,7 @@ class AndroidDaemonController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val permissionChecker: PermissionChecker,
     private val meshRepository: MeshRepository,
+    private val outboundRouterLoop: OutboundRouterLoop,
 ) : DaemonController {
 
     override fun ensureMeshRunning() {
@@ -46,6 +50,21 @@ class AndroidDaemonController @Inject constructor(
         }.onFailure { err ->
             Log.w(TAG, "Unable to wake MeshDaemonService for $msgId", err)
         }
+    }
+
+    override fun enqueueRoutedFrame(frame: OutboundFrame) {
+        outboundRouterLoop.enqueue(
+            RoutedOutboundItem(
+                msgId = frame.msgId,
+                destTagHex = frame.destTagHex,
+                packetType = frame.packetType,
+                priority = frame.priority,
+                createdAtSec = frame.createdAtSec,
+                wireBytes = frame.wireBytes,
+                forceFlood = frame.forceFlood,
+            )
+        )
+        notifyOutboundQueued(frame.msgId)
     }
 
     override fun isRunning(): Boolean = meshRepository.meshRunning.value

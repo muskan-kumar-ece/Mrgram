@@ -18,6 +18,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.mrgram.MainActivity
+import com.mrgram.core.protocol.PacketType
 import com.mrgram.daemon.ble.BleAdvertiserLoop
 import com.mrgram.daemon.ble.BleConstants
 import com.mrgram.daemon.ble.BleScannerLoop
@@ -26,6 +27,7 @@ import com.mrgram.daemon.ble.OutboundDeliveryTracker
 import com.mrgram.daemon.ble.PeerRegistry
 import com.mrgram.data.local.dao.IdentityDao
 import com.mrgram.data.local.dao.MessageDao
+import com.mrgram.data.local.dao.NeighborRouteDao
 import com.mrgram.data.repo.MeshRepository
 import com.mrgram.ui.navigation.PermissionChecker
 import dagger.hilt.android.AndroidEntryPoint
@@ -42,11 +44,10 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * Persistent Android Foreground Service hosting MrGram's Step 2 BLE mesh loops:
+ * Persistent Android Foreground Service hosting MrGram's BLE mesh loops:
  * - Loop 1: Hardware-filtered BLE Advertiser (hourly ephemeral ID rotation) + Scanner + 45s prune
- * - GATT Server + serialized Client transport with TX notification ACK fast-path
- * - DirectMessageEngine (1-hop E2EE MSG / ACK / seen_packets deduplication)
- * - Conflated multi-peer outbound flush worker (prevents wrong-peer blackholes & scan stampedes)
+ * - Loop 3: Priority 0..4 OutboundRouterLoop (unicast neighbor_routes + 20-120ms jittered flood)
+ * - DirectMessageEngine (1-on-1 E2EE MSG/ACK, Crowd Channels w/ PowStamp, Priority-0 SOS Flare, RateLimiter)
  */
 @AndroidEntryPoint
 class MeshDaemonService : Service() {
@@ -56,9 +57,11 @@ class MeshDaemonService : Service() {
     @Inject lateinit var scannerLoop: BleScannerLoop
     @Inject lateinit var gattTransport: GattTransport
     @Inject lateinit var directMessageEngine: DirectMessageEngine
+    @Inject lateinit var outboundRouterLoop: OutboundRouterLoop
     @Inject lateinit var meshRepository: MeshRepository
     @Inject lateinit var identityDao: IdentityDao
     @Inject lateinit var messageDao: MessageDao
+    @Inject lateinit var neighborRouteDao: NeighborRouteDao
 
     private val peerRegistry = PeerRegistry()
     private val deliveryTracker = OutboundDeliveryTracker()
@@ -96,10 +99,11 @@ class MeshDaemonService : Service() {
             ContextCompat.RECEIVER_EXPORTED,
         )
 
-        // Single conflated worker prevents scan-callback coroutine stampedes
+        // Single conflated worker draining Priority 0..4 OutboundRouterLoop + pending retries
         serviceScope.launch {
             for (ignored in flushSignal) {
-                flushPendingOutbound()
+                drainPriorityQueue()
+                flushPendingOutboundRetries()
             }
         }
 
@@ -117,33 +121,87 @@ class MeshDaemonService : Service() {
                 val result = directMessageEngine.handleIncomingFrame(
                     rawBytes = frame.payload,
                     fromPeerLabel = "BLE ${frame.deviceAddress.takeLast(5)}",
+                    fromPeerAddress = frame.deviceAddress,
                 )
                 when (result) {
                     is IncomingPacketResult.MessageReceived -> {
                         if (!result.isDuplicateMsg) {
                             postIncomingMessageNotification(result.message.chatId, result.senderName, result.message.bodyOrMediaRef)
                         }
-                        // Fast path: notify ACK on open GATT Server link; fallback to reverse connectGatt
+                        // Fast path: notify ACK on open GATT Server link; fallback to multi-hop/reverse route
                         serviceScope.launch {
                             val notified = gattTransport.sendNotification(frame.deviceAddress, result.ackWireBytes)
                             if (!notified) {
-                                gattTransport.sendPacket(frame.deviceAddress, result.ackWireBytes, awaitAckWindowMs = 0L)
+                                outboundRouterLoop.enqueue(
+                                    OutboundRouterLoop.fromPacket(result.ackPacket, result.ackWireBytes)
+                                )
+                                requestFlush()
                             }
+                        }
+                    }
+                    is IncomingPacketResult.ChannelMessageReceived -> {
+                        if (!result.isDuplicateMsg) {
+                            postIncomingMessageNotification(
+                                chatId = result.message.chatId,
+                                senderName = "#${result.topic} · ${result.senderName}",
+                                body = result.message.bodyOrMediaRef,
+                            )
+                        }
+                        result.forward?.let { fwd ->
+                            outboundRouterLoop.enqueue(
+                                OutboundRouterLoop.fromPacket(
+                                    pkt = fwd.packet,
+                                    wireBytes = fwd.wireBytes,
+                                    excludePeerAddress = fwd.excludePeerAddress,
+                                    forceFlood = fwd.forceFlood,
+                                    isRelayForward = true,
+                                )
+                            )
+                            requestFlush()
+                        }
+                    }
+                    is IncomingPacketResult.SosReceived -> {
+                        if (result.isNew) {
+                            postSosNotification(result.flare.condition, result.flare.senderName, result.flare.minHops)
+                        }
+                        result.forward?.let { fwd ->
+                            outboundRouterLoop.enqueue(
+                                OutboundRouterLoop.fromPacket(
+                                    pkt = fwd.packet,
+                                    wireBytes = fwd.wireBytes,
+                                    excludePeerAddress = fwd.excludePeerAddress,
+                                    forceFlood = true,
+                                    isRelayForward = true,
+                                )
+                            )
+                            requestFlush()
                         }
                     }
                     is IncomingPacketResult.AckApplied -> {
                         deliveryTracker.markDelivered(result.msgId)
+                    }
+                    is IncomingPacketResult.Forward -> {
+                        outboundRouterLoop.enqueue(
+                            OutboundRouterLoop.fromPacket(
+                                pkt = result.directive.packet,
+                                wireBytes = result.directive.wireBytes,
+                                excludePeerAddress = result.directive.excludePeerAddress,
+                                forceFlood = result.directive.forceFlood,
+                                isRelayForward = true,
+                            )
+                        )
+                        requestFlush()
                     }
                     IncomingPacketResult.Dropped -> Unit
                 }
             }
         }
 
-        // Periodic seen_packets cleanup + outbound retry sweep
+        // Periodic seen_packets / route / SOS cleanup + outbound retry sweep
         serviceScope.launch {
             while (isActive) {
                 delay(OUTBOUND_SWEEP_INTERVAL_MS)
-                directMessageEngine.pruneOldSeenPackets()
+                directMessageEngine.pruneOldData()
                 requestFlush()
             }
         }
@@ -218,7 +276,6 @@ class MeshDaemonService : Service() {
             }
         }
         scannerLoop.start(serviceScope, peerRegistry) {
-            // Fires only on newly discovered peers (or after 45s prune expiry)
             requestFlush()
         }
     }
@@ -233,7 +290,33 @@ class MeshDaemonService : Service() {
         peerRegistry.clear()
     }
 
-    private suspend fun flushPendingOutbound() {
+    private suspend fun drainPriorityQueue() {
+        val peers = peerRegistry.snapshotSortedBySignal()
+        if (peers.isEmpty() || !isBluetoothEnabled()) return
+
+        while (true) {
+            val item = outboundRouterLoop.pollNext() ?: break
+            val route = when {
+                item.packetType == PacketType.ACK ->
+                    neighborRouteDao.getRoute("ack:${item.msgId}")
+                        ?: item.destTagHex.takeIf { it.isNotEmpty() }?.let { neighborRouteDao.getRoute(it) }
+                item.destTagHex.isNotEmpty() -> neighborRouteDao.getRoute(item.destTagHex)
+                else -> null
+            }
+            val decision = outboundRouterLoop.resolveTargets(item, route, peers)
+            if (decision.targets.isEmpty()) continue
+            if (decision.jitterDelayMs > 0L) delay(decision.jitterDelayMs)
+
+            for (peer in decision.targets) {
+                val sent = gattTransport.sendPacket(peer.bluetoothAddress, item.wireBytes)
+                if (sent && !item.isRelayForward && item.packetType == PacketType.MSG) {
+                    directMessageEngine.markRelayed(item.msgId, "Peer #${peer.ephemeralNodeId.take(4)}")
+                }
+            }
+        }
+    }
+
+    private suspend fun flushPendingOutboundRetries() {
         val peers = peerRegistry.snapshotSortedBySignal()
         if (peers.isEmpty() || !isBluetoothEnabled()) return
         val myUid = identityDao.getIdentity()?.uid ?: return
@@ -254,7 +337,6 @@ class MeshDaemonService : Service() {
                 }
                 ?: continue
 
-            // Try ALL eligible discovered peers so a closer third phone cannot blackhole Bob's message
             for (peer in targetPeers) {
                 deliveryTracker.recordAttempt(msg.msgId, peer.ephemeralNodeId, nowMs)
                 val sent = gattTransport.sendPacket(peer.bluetoothAddress, frame.wireBytes)
@@ -284,10 +366,18 @@ class MeshDaemonService : Service() {
             "MrGram Messages",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Incoming encrypted mesh messages."
+            description = "Incoming encrypted mesh and channel messages."
+        }
+        val sosChannel = NotificationChannel(
+            SOS_CHANNEL_ID,
+            "MrGram SOS Alerts",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Emergency Priority-0 SOS Flares received from nearby devices."
         }
         nm.createNotificationChannel(meshChannel)
         nm.createNotificationChannel(msgChannel)
+        nm.createNotificationChannel(sosChannel)
     }
 
     private fun updateMeshNotification(peerCount: Int, btEnabled: Boolean) {
@@ -312,6 +402,25 @@ class MeshDaemonService : Service() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
         runCatching { nm.notify(MESSAGE_NOTIF_BASE_ID + (chatId.hashCode() and 0x0FFF), notification) }
+    }
+
+    private fun postSosNotification(condition: String, senderName: String, hops: Int) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val launchIntent = PendingIntent.getActivity(
+            this,
+            SOS_NOTIF_ID,
+            Intent(this, MainActivity::class.java).putExtra("open_sos", true),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(this, SOS_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setContentTitle("SOS Flare: $condition ($hops ${if (hops == 1) "hop" else "hops"})")
+            .setContentText("From $senderName — tap to open SOS Radar")
+            .setContentIntent(launchIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .build()
+        runCatching { nm.notify(SOS_NOTIF_ID, notification) }
     }
 
     private fun buildMeshNotification(peerCount: Int, btEnabled: Boolean): Notification {
@@ -340,7 +449,9 @@ class MeshDaemonService : Service() {
     companion object {
         private const val TAG = "MeshDaemonService"
         private const val MESSAGES_CHANNEL_ID = "mrgram_messages"
+        private const val SOS_CHANNEL_ID = "mrgram_sos"
         private const val MESSAGE_NOTIF_BASE_ID = 2000
+        private const val SOS_NOTIF_ID = 3001
         const val ACTION_FLUSH_OUTBOUND = "com.mrgram.action.FLUSH_OUTBOUND"
         private const val OUTBOUND_SWEEP_INTERVAL_MS = 15_000L
     }

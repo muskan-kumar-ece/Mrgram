@@ -90,8 +90,8 @@ fun MainShellScreen(
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (activeTab) {
-                0 -> S4ChatsScreen(onOpenChat = onOpenChat)
-                1 -> StepPlaceholderScreen("Crowd Channels (S5)", "Serverless #topic rooms arrive in Step 3.")
+                0 -> S4ChatsScreen(onOpenChat = onOpenChat, onOpenSos = onOpenSos)
+                1 -> S5ChannelsScreen(onOpenChannel = onOpenChat)
                 2 -> S6RadarBridgeScreen()
                 3 -> S7SettingsScreen(onOpenMyQr = onOpenMyQr, onOpenLoraSetup = onOpenLoraSetup)
             }

@@ -103,9 +103,7 @@ fun MrGramNavGraph(startDestination: String) {
         }
 
         composable(Routes.S10_SOS) {
-            StepPlaceholderScreen(
-                title = "SOS Flare (S10)",
-                subtitle = "1.5s hold gesture verified! Full Priority-0 SOS emergency broadcast & nearby flare feed arrive in Step 3.",
+            com.mrgram.ui.screens.S10SosFlareScreen(
                 onBack = { navController.popBackStack() },
             )
         }

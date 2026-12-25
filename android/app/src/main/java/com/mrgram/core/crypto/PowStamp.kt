@@ -12,7 +12,7 @@ object PowStamp {
 
     fun computeNonce(payload: ByteArray, difficultyBits: Int = DEFAULT_DIFFICULTY_BITS): Long {
         require(difficultyBits in 1..28) { "difficultyBits must be in 1..28" }
-        var nonce = 0L
+        var nonce = 1L
         val buf = ByteBuffer.allocate(payload.size + 8).order(ByteOrder.BIG_ENDIAN)
         while (true) {
             buf.clear()

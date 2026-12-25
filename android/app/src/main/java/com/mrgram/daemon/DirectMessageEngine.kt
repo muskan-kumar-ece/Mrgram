@@ -2,6 +2,7 @@ package com.mrgram.daemon
 
 import com.mrgram.core.crypto.CryptoManager
 import com.mrgram.core.crypto.HexUtils
+import com.mrgram.core.crypto.PowStamp
 import com.mrgram.core.crypto.RotatingTagGenerator
 import com.mrgram.core.protocol.CborCodec
 import com.mrgram.core.protocol.DeliveryStatus
@@ -12,14 +13,23 @@ import com.mrgram.core.protocol.Priority
 import com.mrgram.core.protocol.RouteHint
 import com.mrgram.daemon.ble.BleConstants
 import com.mrgram.data.local.dao.ContactDao
+import com.mrgram.data.local.dao.DtnOutboxDao
 import com.mrgram.data.local.dao.IdentityDao
+import com.mrgram.data.local.dao.LocalChannelDao
 import com.mrgram.data.local.dao.MessageDao
+import com.mrgram.data.local.dao.NeighborRouteDao
 import com.mrgram.data.local.dao.SeenPacketDao
+import com.mrgram.data.local.dao.SosFlareDao
 import com.mrgram.data.local.entities.ContactEntity
+import com.mrgram.data.local.entities.DtnOutboxEntity
 import com.mrgram.data.local.entities.MessageEntity
+import com.mrgram.data.local.entities.NeighborRouteEntity
 import com.mrgram.data.local.entities.SeenPacketEntity
+import com.mrgram.data.local.entities.SosFlareEntity
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.SecureRandom
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -28,6 +38,18 @@ data class OutboundFrame(
     val msgId: String,
     val packetId: String,
     val wireBytes: ByteArray,
+    val priority: Int = Priority.TEXT_VOICE,
+    val destTagHex: String = "",
+    val packetType: PacketType = PacketType.MSG,
+    val createdAtSec: Long = 0L,
+    val forceFlood: Boolean = false,
+)
+
+data class ForwardDirective(
+    val packet: MrGramPacket,
+    val wireBytes: ByteArray,
+    val excludePeerAddress: String,
+    val forceFlood: Boolean,
 )
 
 sealed class IncomingPacketResult {
@@ -37,15 +59,30 @@ sealed class IncomingPacketResult {
         val senderName: String,
         val isDuplicateMsg: Boolean,
         val ackWireBytes: ByteArray,
+        val ackPacket: MrGramPacket,
+    ) : IncomingPacketResult()
+    data class ChannelMessageReceived(
+        val message: MessageEntity,
+        val topic: String,
+        val senderName: String,
+        val isDuplicateMsg: Boolean,
+        val forward: ForwardDirective?,
+    ) : IncomingPacketResult()
+    data class SosReceived(
+        val flare: SosFlareEntity,
+        val isNew: Boolean,
+        val forward: ForwardDirective?,
     ) : IncomingPacketResult()
     data class AckApplied(val msgId: String) : IncomingPacketResult()
+    data class Forward(val directive: ForwardDirective) : IncomingPacketResult()
 }
 
 /**
- * Pure 1-hop encrypted packet pipeline connecting Step 1 CryptoManager + CborCodec
- * with Room persistence (contacts, messages, seen_packets).
- *
- * Transport-agnostic: works identically with real GattTransport on phones and unit tests on JVM.
+ * Unified Step 2 + Step 3 packet engine handling:
+ * - 1-on-1 E2EE MSG & ACK with multi-hop forwarding (hopLimit=7) & symmetric neighbor_routes
+ * - Serverless Crowd Channels (#topic) with HKDF topic sealing & Hashcash PowStamp verification
+ * - Priority-0 SOS Flares (GPS + battery %, 60s per-sender cooldown, min_hops deduplication)
+ * - Per-neighbor token-bucket RateLimiter & seen_packets loop elimination
  */
 @Singleton
 class DirectMessageEngine @Inject constructor(
@@ -53,8 +90,13 @@ class DirectMessageEngine @Inject constructor(
     private val contactDao: ContactDao,
     private val messageDao: MessageDao,
     private val seenPacketDao: SeenPacketDao,
+    private val neighborRouteDao: NeighborRouteDao? = null,
+    private val localChannelDao: LocalChannelDao? = null,
+    private val sosFlareDao: SosFlareDao? = null,
+    private val dtnOutboxDao: DtnOutboxDao? = null,
 ) {
     private val random = SecureRandom()
+    val rateLimiter = RateLimiter()
 
     suspend fun prepareOutboundText(
         contactId: String,
@@ -64,7 +106,7 @@ class DirectMessageEngine @Inject constructor(
         val cleanText = plaintext.trim()
         require(cleanText.isNotEmpty()) { "Message text cannot be empty" }
         require(cleanText.toByteArray(Charsets.UTF_8).size <= MAX_TEXT_BYTES) {
-            "Message exceeds $MAX_TEXT_BYTES UTF-8 bytes for 1-hop BLE text"
+            "Message exceeds $MAX_TEXT_BYTES UTF-8 bytes"
         }
 
         val myIdentity = identityDao.getIdentity() ?: error("Identity missing")
@@ -75,12 +117,15 @@ class DirectMessageEngine @Inject constructor(
         val msgIdHex = HexUtils.toHex(msgIdBytes)
         val packetIdHex = HexUtils.toHex(packetIdBytes)
 
+        val secret = HexUtils.fromHex(contact.sharedRendezvousSecret)
+        val destTag = RotatingTagGenerator.deriveDestTag(secret, nowSec)
         val wireBytes = encodeEncryptedMsg(
             contact = contact,
             msgIdBytes = msgIdBytes,
             packetIdBytes = packetIdBytes,
             plaintext = cleanText,
             createdAtSec = nowSec,
+            destTagTimeSec = nowSec,
         )
 
         val trace = appendTrace("[]", DeliveryStatus.QUEUED.name, nowSec, "Queued locally")
@@ -99,10 +144,196 @@ class DirectMessageEngine @Inject constructor(
             )
         )
         seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
-        return OutboundFrame(msgId = msgIdHex, packetId = packetIdHex, wireBytes = wireBytes)
+        return OutboundFrame(
+            msgId = msgIdHex,
+            packetId = packetIdHex,
+            wireBytes = wireBytes,
+            priority = Priority.TEXT_VOICE,
+            destTagHex = HexUtils.toHex(destTag),
+            packetType = PacketType.MSG,
+            createdAtSec = nowSec,
+        )
     }
 
-    /** Re-encodes an existing QUEUED outbound message for retry after app restart or peer appearance. */
+    /**
+     * Creates a Crowd Channel message sealed with HKDF("chan:" + topic) + PowStamp(12 bits)
+     * and hop_limit = selected hopRadius (1..4).
+     */
+    suspend fun prepareChannelText(
+        topic: String,
+        plaintext: String,
+        hopRadius: Int = 2,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+        powDifficultyBits: Int = CHANNEL_POW_BITS,
+    ): OutboundFrame {
+        val normalized = normalizeTopic(topic)
+        require(normalized.isNotEmpty()) { "Channel topic cannot be empty" }
+        val cleanText = plaintext.trim()
+        require(cleanText.isNotEmpty()) { "Message text cannot be empty" }
+        val clampedHops = hopRadius.coerceIn(1, MAX_CHANNEL_HOPS)
+
+        val myIdentity = identityDao.getIdentity() ?: error("Identity missing")
+        val channelTag = RotatingTagGenerator.deriveChannelTag(normalized)
+        val channelTagHex = HexUtils.toHex(channelTag)
+        val msgIdBytes = randomBytes(16)
+        val packetIdBytes = randomBytes(16)
+        val msgIdHex = HexUtils.toHex(msgIdBytes)
+        val packetIdHex = HexUtils.toHex(packetIdBytes)
+
+        val channelKey = deriveChannelKey(normalized, channelTag)
+        val payloadJson = JSONObject()
+            .put("sender", myIdentity.displayName)
+            .put("uid8", myIdentity.uid.take(8))
+            .put("text", cleanText)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+
+        val aad = CborCodec.encodePacketAad(
+            PacketAadInput(
+                v = MrGramPacket.PROTOCOL_VERSION,
+                type = PacketType.MSG,
+                msgId = msgIdBytes,
+                destTag = channelTag,
+                createdAt = nowSec,
+            )
+        )
+        val sealed = CryptoManager.sealXChaCha20(channelKey, payloadJson, aad)
+        val powNonce = PowStamp.computeNonce(channelPowInput(channelTag, msgIdBytes, nowSec), powDifficultyBits)
+
+        val pkt = MrGramPacket(
+            v = MrGramPacket.PROTOCOL_VERSION,
+            type = PacketType.MSG,
+            packetId = packetIdBytes,
+            msgId = msgIdBytes,
+            priority = Priority.TEXT_VOICE,
+            hopCount = 0,
+            hopLimit = clampedHops,
+            createdAt = nowSec,
+            expiresAt = nowSec + CHANNEL_TTL_SEC,
+            copiesLeft = 1,
+            destTag = channelTag,
+            routeHint = RouteHint.LOCAL,
+            powNonce = powNonce,
+            payloadCiphertext = sealed,
+        )
+        val wireBytes = CborCodec.encodePacket(pkt)
+
+        val chatId = channelChatId(normalized)
+        messageDao.insertIgnore(
+            MessageEntity(
+                msgId = msgIdHex,
+                chatId = chatId,
+                senderId = myIdentity.uid,
+                isChannel = true,
+                bodyOrMediaRef = cleanText,
+                mediaType = "TEXT",
+                status = DeliveryStatus.QUEUED.name,
+                routeTrace = appendTrace("[]", DeliveryStatus.QUEUED.name, nowSec, "Channel #$normalized ($clampedHops hops)"),
+                timestamp = nowSec,
+                unread = false,
+            )
+        )
+        localChannelDao?.touchActivity(normalized, nowSec)
+        seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
+
+        return OutboundFrame(
+            msgId = msgIdHex,
+            packetId = packetIdHex,
+            wireBytes = wireBytes,
+            priority = Priority.TEXT_VOICE,
+            destTagHex = channelTagHex,
+            packetType = PacketType.MSG,
+            createdAtSec = nowSec,
+            forceFlood = true,
+        )
+    }
+
+    /**
+     * Broadcasts a Priority-0 SOS Flare with condition + optional GPS + battery %.
+     * Simultaneously stores in sos_flares and dtn_outbox (copies_left = 5).
+     */
+    suspend fun prepareSosFlare(
+        condition: String,
+        telemetry: DeviceTelemetry,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): Pair<SosFlareEntity, OutboundFrame> {
+        val cleanCond = condition.trim().ifEmpty { "Medical" }
+        val myIdentity = identityDao.getIdentity() ?: error("Identity missing")
+        val msgIdBytes = randomBytes(16)
+        val packetIdBytes = randomBytes(16)
+        val msgIdHex = HexUtils.toHex(msgIdBytes)
+        val packetIdHex = HexUtils.toHex(packetIdBytes)
+
+        val payloadJson = JSONObject().apply {
+            put("uid", myIdentity.uid)
+            put("name", myIdentity.displayName)
+            put("cond", cleanCond)
+            if (telemetry.latitude != null) put("lat", telemetry.latitude)
+            if (telemetry.longitude != null) put("lon", telemetry.longitude)
+            put("bat", telemetry.batteryPct)
+            put("ts", nowSec)
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val pkt = MrGramPacket(
+            v = MrGramPacket.PROTOCOL_VERSION,
+            type = PacketType.SOS_FLARE,
+            packetId = packetIdBytes,
+            msgId = msgIdBytes,
+            priority = Priority.SOS_FLARE,
+            hopCount = 0,
+            hopLimit = SOS_HOP_LIMIT,
+            createdAt = nowSec,
+            expiresAt = nowSec + SOS_TTL_SEC,
+            copiesLeft = SOS_COPIES_LEFT,
+            destTag = SOS_DEST_TAG,
+            routeHint = RouteHint.DTN,
+            powNonce = 0L,
+            payloadCiphertext = payloadJson,
+        )
+        val wireBytes = CborCodec.encodePacket(pkt)
+
+        val flare = SosFlareEntity(
+            msgId = msgIdHex,
+            senderUid = myIdentity.uid,
+            senderName = myIdentity.displayName,
+            condition = cleanCond,
+            latitude = telemetry.latitude,
+            longitude = telemetry.longitude,
+            batteryPct = telemetry.batteryPct,
+            minHops = 0,
+            timestamp = nowSec,
+            expiresAt = nowSec + SOS_TTL_SEC,
+            unread = false,
+            isMine = true,
+        )
+        sosFlareDao?.insertIgnore(flare)
+        dtnOutboxDao?.upsert(
+            DtnOutboxEntity(
+                packetId = packetIdHex,
+                rawPacketBlob = wireBytes,
+                priority = Priority.SOS_FLARE,
+                copiesLeft = SOS_COPIES_LEFT,
+                expiresAt = nowSec + SOS_TTL_SEC,
+                byteSize = wireBytes.size,
+                createdAt = nowSec,
+            )
+        )
+        seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
+
+        val frame = OutboundFrame(
+            msgId = msgIdHex,
+            packetId = packetIdHex,
+            wireBytes = wireBytes,
+            priority = Priority.SOS_FLARE,
+            destTagHex = HexUtils.toHex(SOS_DEST_TAG),
+            packetType = PacketType.SOS_FLARE,
+            createdAtSec = nowSec,
+            forceFlood = true,
+        )
+        return flare to frame
+    }
+
+    /** Re-encodes an existing QUEUED/RELAYED 1-on-1 message for retry. */
     suspend fun buildWireBytesForMessage(
         message: MessageEntity,
         nowSec: Long = System.currentTimeMillis() / 1000L,
@@ -112,6 +343,8 @@ class DirectMessageEngine @Inject constructor(
         if (msgIdBytes.size != 16) return null
         val packetIdBytes = randomBytes(16)
         val packetIdHex = HexUtils.toHex(packetIdBytes)
+        val secret = HexUtils.fromHex(contact.sharedRendezvousSecret)
+        val destTag = RotatingTagGenerator.deriveDestTag(secret, nowSec)
         val wireBytes = encodeEncryptedMsg(
             contact = contact,
             msgIdBytes = msgIdBytes,
@@ -121,7 +354,15 @@ class DirectMessageEngine @Inject constructor(
             destTagTimeSec = nowSec,
         )
         seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
-        return OutboundFrame(msgId = message.msgId, packetId = packetIdHex, wireBytes = wireBytes)
+        return OutboundFrame(
+            msgId = message.msgId,
+            packetId = packetIdHex,
+            wireBytes = wireBytes,
+            priority = Priority.TEXT_VOICE,
+            destTagHex = HexUtils.toHex(destTag),
+            packetType = PacketType.MSG,
+            createdAtSec = message.timestamp,
+        )
     }
 
     suspend fun markRelayed(
@@ -139,8 +380,10 @@ class DirectMessageEngine @Inject constructor(
     suspend fun handleIncomingFrame(
         rawBytes: ByteArray,
         fromPeerLabel: String,
+        fromPeerAddress: String = fromPeerLabel,
         rssi: Int? = null,
         nowSec: Long = System.currentTimeMillis() / 1000L,
+        nowMs: Long = nowSec * 1000L,
     ): IncomingPacketResult {
         val pkt = try {
             CborCodec.decodePacket(rawBytes)
@@ -154,34 +397,135 @@ class DirectMessageEngine @Inject constructor(
 
         val packetIdHex = HexUtils.toHex(pkt.packetId)
         if (seenPacketDao.hasSeen(packetIdHex)) {
+            // Even on duplicate packet_id, update SOS lowest observed hop count without re-forwarding
+            if (pkt.type == PacketType.SOS_FLARE) {
+                sosFlareDao?.updateMinHopsIfLower(HexUtils.toHex(pkt.msgId), pkt.hopCount + 1)
+            }
             return IncomingPacketResult.Dropped
         }
+
+        // Enforce per-neighbor token-bucket rate limiter (Priority 0 SOS bypasses normal bucket)
+        if (!rateLimiter.allowNeighborPacket(fromPeerAddress, pkt.priority, nowMs)) {
+            return IncomingPacketResult.Dropped
+        }
+
+        // Verify Hashcash PoW if attached (powNonce > 0) before accepting or relaying
+        if (pkt.powNonce > 0L) {
+            val validPow = PowStamp.verify(
+                channelPowInput(pkt.destTag, pkt.msgId, pkt.createdAt),
+                pkt.powNonce,
+                CHANNEL_POW_BITS,
+            )
+            if (!validPow) return IncomingPacketResult.Dropped
+        }
+
         seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
 
+        // Record reverse path for ACKs ("ack:<msgId>") on MSG, and forward dest_tag route on ACK
+        when (pkt.type) {
+            PacketType.MSG -> {
+                val msgReverseKey = "ack:${HexUtils.toHex(pkt.msgId)}"
+                neighborRouteDao?.upsert(
+                    NeighborRouteEntity(
+                        destTag = msgReverseKey,
+                        nextHopPeerId = fromPeerAddress,
+                        hopCount = pkt.hopCount + 1,
+                        rssi = rssi ?: DEFAULT_RSSI,
+                        lastSeenAt = nowSec,
+                    )
+                )
+            }
+            PacketType.ACK -> {
+                learnSymmetricRoute(pkt.destTag, fromPeerAddress, pkt.hopCount, rssi ?: DEFAULT_RSSI, nowSec)
+            }
+            else -> Unit
+        }
+
         return when (pkt.type) {
-            PacketType.MSG -> handleIncomingMsg(pkt, fromPeerLabel, rssi, nowSec)
-            PacketType.ACK -> handleIncomingAck(pkt, fromPeerLabel, nowSec)
-            else -> IncomingPacketResult.Dropped // Multi-hop, Beacon, SOS, DTN arrive in Steps 3-6
+            PacketType.SOS_FLARE -> handleIncomingSosFlare(pkt, fromPeerAddress, nowSec, nowMs)
+            PacketType.MSG -> handleIncomingMsgOrChannel(pkt, fromPeerLabel, fromPeerAddress, rssi, nowSec)
+            PacketType.ACK -> handleIncomingAck(pkt, fromPeerLabel, fromPeerAddress, nowSec)
+            else -> IncomingPacketResult.Dropped // GW_BEACON, REACH_LEASE, BLOOM, FILE arrive in Steps 4-7
         }
     }
 
-    suspend fun pruneOldSeenPackets(nowSec: Long = System.currentTimeMillis() / 1000L) {
+    suspend fun pruneOldData(nowSec: Long = System.currentTimeMillis() / 1000L) {
         seenPacketDao.pruneOlderThan(nowSec - BleConstants.SEEN_RETENTION_SEC)
+        neighborRouteDao?.pruneOlderThan(nowSec - ROUTE_RETENTION_SEC)
+        sosFlareDao?.pruneExpired(nowSec)
+        rateLimiter.pruneStale(nowSec * 1000L)
     }
 
-    private suspend fun handleIncomingMsg(
+    // Keep Step 2 method name compatible
+    suspend fun pruneOldSeenPackets(nowSec: Long = System.currentTimeMillis() / 1000L) {
+        pruneOldData(nowSec)
+    }
+
+    private suspend fun learnSymmetricRoute(
+        destTag: ByteArray,
+        fromPeerAddress: String,
+        incomingHopCount: Int,
+        rssi: Int,
+        nowSec: Long,
+    ) {
+        val dao = neighborRouteDao ?: return
+        val tagHex = HexUtils.toHex(destTag)
+        val hopDistance = incomingHopCount + 1
+        val existing = dao.getRoute(tagHex)
+        val shouldReplace = existing == null ||
+            hopDistance <= existing.hopCount ||
+            (nowSec - existing.lastSeenAt) > 300L
+        if (shouldReplace) {
+            dao.upsert(
+                NeighborRouteEntity(
+                    destTag = tagHex,
+                    nextHopPeerId = fromPeerAddress,
+                    hopCount = hopDistance,
+                    rssi = rssi,
+                    lastSeenAt = nowSec,
+                )
+            )
+        }
+    }
+
+    private suspend fun handleIncomingMsgOrChannel(
         pkt: MrGramPacket,
         fromPeerLabel: String,
+        fromPeerAddress: String,
         rssi: Int?,
         nowSec: Long,
     ): IncomingPacketResult {
+        // 1. Check 1-on-1 contacts first
         val contacts = contactDao.getAllSnapshot()
         val matchedContact = contacts.firstOrNull { contact ->
             val secret = runCatching { HexUtils.fromHex(contact.sharedRendezvousSecret) }.getOrNull()
                 ?: return@firstOrNull false
             RotatingTagGenerator.matches(secret, pkt.destTag, nowSec)
-        } ?: return IncomingPacketResult.Dropped
+        }
+        if (matchedContact != null) {
+            return decryptAndStoreDirectMsg(pkt, matchedContact, fromPeerLabel, rssi, nowSec)
+        }
 
+        // 2. Check subscribed Crowd Channels (#topic)
+        val destTagHex = HexUtils.toHex(pkt.destTag)
+        val subscribedChannel = localChannelDao?.getByDestTag(destTagHex)
+        if (subscribedChannel != null) {
+            val decrypted = decryptAndStoreChannelMsg(pkt, subscribedChannel.topic, fromPeerAddress, nowSec)
+            if (decrypted != null) return decrypted
+        }
+
+        // 3. Not for us -> relay onward if hopLimit > 0
+        val forward = buildForwardDirective(pkt, fromPeerAddress, forceFlood = pkt.powNonce > 0L)
+        return if (forward != null) IncomingPacketResult.Forward(forward) else IncomingPacketResult.Dropped
+    }
+
+    private suspend fun decryptAndStoreDirectMsg(
+        pkt: MrGramPacket,
+        matchedContact: ContactEntity,
+        fromPeerLabel: String,
+        rssi: Int?,
+        nowSec: Long,
+    ): IncomingPacketResult {
         val secret = HexUtils.fromHex(matchedContact.sharedRendezvousSecret)
         val aad = CborCodec.encodePacketAad(
             PacketAadInput(
@@ -201,7 +545,8 @@ class DirectMessageEngine @Inject constructor(
         val body = String(plaintextBytes, Charsets.UTF_8)
         val msgIdHex = HexUtils.toHex(pkt.msgId)
         val rssiNote = if (rssi != null) " (${rssi} dBm)" else ""
-        val trace = appendTrace("[]", DeliveryStatus.DELIVERED.name, nowSec, "Received via $fromPeerLabel$rssiNote")
+        val hopNote = if (pkt.hopCount > 0) " via ${pkt.hopCount + 1} hops" else ""
+        val trace = appendTrace("[]", DeliveryStatus.DELIVERED.name, nowSec, "Received from $fromPeerLabel$hopNote$rssiNote")
         val entity = MessageEntity(
             msgId = msgIdHex,
             chatId = matchedContact.userId,
@@ -215,22 +560,86 @@ class DirectMessageEngine @Inject constructor(
             unread = true,
         )
         val inserted = messageDao.insertIgnore(entity) != -1L
-        val ackBytes = buildAckPacket(matchedContact, pkt.msgId, nowSec)
+        val (ackPkt, ackBytes) = buildAckPacket(matchedContact, pkt.msgId, nowSec)
         return IncomingPacketResult.MessageReceived(
             message = entity,
             senderName = matchedContact.displayName,
             isDuplicateMsg = !inserted,
             ackWireBytes = ackBytes,
+            ackPacket = ackPkt,
+        )
+    }
+
+    private suspend fun decryptAndStoreChannelMsg(
+        pkt: MrGramPacket,
+        topic: String,
+        fromPeerAddress: String,
+        nowSec: Long,
+    ): IncomingPacketResult.ChannelMessageReceived? {
+        val channelKey = deriveChannelKey(topic, pkt.destTag)
+        val aad = CborCodec.encodePacketAad(
+            PacketAadInput(
+                v = pkt.v,
+                type = pkt.type,
+                msgId = pkt.msgId,
+                destTag = pkt.destTag,
+                createdAt = pkt.createdAt,
+            )
+        )
+        val plaintextBytes = try {
+            CryptoManager.openXChaCha20(channelKey, pkt.payloadCiphertext, aad)
+        } catch (_: Exception) {
+            return null
+        }
+
+        val json = runCatching { JSONObject(String(plaintextBytes, Charsets.UTF_8)) }.getOrNull() ?: return null
+        val senderName = json.optString("sender", "Nearby Peer").take(32).ifBlank { "Nearby Peer" }
+        val uid8 = json.optString("uid8", "anon").take(8)
+        val text = json.optString("text", "")
+        if (text.isBlank()) return null
+
+        val msgIdHex = HexUtils.toHex(pkt.msgId)
+        val myUid = identityDao.getIdentity()?.uid
+        val senderLabel = if (myUid != null && myUid.startsWith(uid8)) myUid else "$senderName (#$uid8)"
+
+        val entity = MessageEntity(
+            msgId = msgIdHex,
+            chatId = channelChatId(topic),
+            senderId = senderLabel,
+            isChannel = true,
+            bodyOrMediaRef = text,
+            mediaType = "TEXT",
+            status = DeliveryStatus.DELIVERED.name,
+            routeTrace = appendTrace("[]", DeliveryStatus.DELIVERED.name, nowSec, "Channel #$topic (${pkt.hopCount + 1} hops)"),
+            timestamp = pkt.createdAt,
+            unread = true,
+        )
+        val inserted = messageDao.insertIgnore(entity) != -1L
+        localChannelDao?.touchActivity(topic, nowSec)
+        val forward = buildForwardDirective(pkt, fromPeerAddress, forceFlood = true)
+        return IncomingPacketResult.ChannelMessageReceived(
+            message = entity,
+            topic = topic,
+            senderName = senderName,
+            isDuplicateMsg = !inserted,
+            forward = forward,
         )
     }
 
     private suspend fun handleIncomingAck(
         pkt: MrGramPacket,
         fromPeerLabel: String,
+        fromPeerAddress: String,
         nowSec: Long,
     ): IncomingPacketResult {
         val msgIdHex = HexUtils.toHex(pkt.msgId)
-        val existing = messageDao.getById(msgIdHex) ?: return IncomingPacketResult.Dropped
+        val existing = messageDao.getById(msgIdHex)
+        if (existing == null) {
+            // ACK is for another node -> forward along symmetric neighbor_routes
+            val forward = buildForwardDirective(pkt, fromPeerAddress, forceFlood = false)
+            return if (forward != null) IncomingPacketResult.Forward(forward) else IncomingPacketResult.Dropped
+        }
+
         val contact = contactDao.getById(existing.chatId) ?: return IncomingPacketResult.Dropped
         val secret = runCatching { HexUtils.fromHex(contact.sharedRendezvousSecret) }.getOrNull()
             ?: return IncomingPacketResult.Dropped
@@ -258,10 +667,79 @@ class DirectMessageEngine @Inject constructor(
 
         val currentStage = DeliveryStatus.fromNameOrDefault(existing.status)
         if (currentStage.stage < DeliveryStatus.DELIVERED.stage) {
-            val updatedTrace = appendTrace(existing.routeTrace, DeliveryStatus.DELIVERED.name, nowSec, "ACK from $fromPeerLabel")
+            val hopText = if (pkt.hopCount > 0) " (${pkt.hopCount + 1} hops)" else ""
+            val updatedTrace = appendTrace(existing.routeTrace, DeliveryStatus.DELIVERED.name, nowSec, "ACK from $fromPeerLabel$hopText")
             messageDao.updateStatus(msgIdHex, DeliveryStatus.DELIVERED.name, updatedTrace)
         }
         return IncomingPacketResult.AckApplied(msgIdHex)
+    }
+
+    private suspend fun handleIncomingSosFlare(
+        pkt: MrGramPacket,
+        fromPeerAddress: String,
+        nowSec: Long,
+        nowMs: Long,
+    ): IncomingPacketResult {
+        val json = runCatching { JSONObject(String(pkt.payloadCiphertext, Charsets.UTF_8)) }.getOrNull()
+            ?: return IncomingPacketResult.Dropped
+        val senderUid = json.optString("uid", "").take(32)
+        if (senderUid.isBlank()) return IncomingPacketResult.Dropped
+        val myUid = identityDao.getIdentity()?.uid
+        if (senderUid == myUid) return IncomingPacketResult.Dropped // Never re-import our own echoed SOS
+
+        val msgIdHex = HexUtils.toHex(pkt.msgId)
+        val existing = sosFlareDao?.getById(msgIdHex)
+        val observedHops = pkt.hopCount + 1
+
+        if (existing != null) {
+            sosFlareDao?.updateMinHopsIfLower(msgIdHex, observedHops)
+            return IncomingPacketResult.Dropped
+        }
+
+        if (!rateLimiter.allowSosFromSender(senderUid, nowMs)) {
+            return IncomingPacketResult.Dropped
+        }
+
+        val flare = SosFlareEntity(
+            msgId = msgIdHex,
+            senderUid = senderUid,
+            senderName = json.optString("name", "Nearby Person").take(32).ifBlank { "Nearby Person" },
+            condition = json.optString("cond", "Medical").take(24),
+            latitude = if (json.has("lat") && !json.isNull("lat")) json.optDouble("lat") else null,
+            longitude = if (json.has("lon") && !json.isNull("lon")) json.optDouble("lon") else null,
+            batteryPct = json.optInt("bat", -1),
+            minHops = observedHops,
+            timestamp = json.optLong("ts", pkt.createdAt),
+            expiresAt = pkt.expiresAt,
+            unread = true,
+            isMine = false,
+        )
+        val inserted = sosFlareDao?.insertIgnore(flare) ?: 1L
+        val forward = buildForwardDirective(pkt, fromPeerAddress, forceFlood = true)
+        return IncomingPacketResult.SosReceived(
+            flare = flare,
+            isNew = inserted != -1L,
+            forward = forward,
+        )
+    }
+
+    private fun buildForwardDirective(
+        pkt: MrGramPacket,
+        excludePeerAddress: String,
+        forceFlood: Boolean,
+    ): ForwardDirective? {
+        if (pkt.hopLimit <= 0) return null
+        val forwarded = pkt.copy(
+            hopCount = pkt.hopCount + 1,
+            hopLimit = pkt.hopLimit - 1,
+        )
+        val wireBytes = CborCodec.encodePacket(forwarded)
+        return ForwardDirective(
+            packet = forwarded,
+            wireBytes = wireBytes,
+            excludePeerAddress = excludePeerAddress,
+            forceFlood = forceFlood,
+        )
     }
 
     private fun encodeEncryptedMsg(
@@ -296,7 +774,7 @@ class DirectMessageEngine @Inject constructor(
                 msgId = msgIdBytes,
                 priority = Priority.TEXT_VOICE,
                 hopCount = 0,
-                hopLimit = 1,
+                hopLimit = DIRECT_MSG_HOP_LIMIT,
                 createdAt = createdAtSec,
                 expiresAt = createdAtSec + MESSAGE_TTL_SEC,
                 copiesLeft = 1,
@@ -312,7 +790,7 @@ class DirectMessageEngine @Inject constructor(
         contact: ContactEntity,
         msgIdBytes: ByteArray,
         nowSec: Long,
-    ): ByteArray {
+    ): Pair<MrGramPacket, ByteArray> {
         val secret = HexUtils.fromHex(contact.sharedRendezvousSecret)
         val destTag = RotatingTagGenerator.deriveDestTag(secret, nowSec)
         val aad = CborCodec.encodePacketAad(
@@ -329,32 +807,67 @@ class DirectMessageEngine @Inject constructor(
             plaintext = byteArrayOf(DeliveryStatus.DELIVERED.stage.toByte()),
             aad = aad,
         )
-        return CborCodec.encodePacket(
-            MrGramPacket(
-                v = MrGramPacket.PROTOCOL_VERSION,
-                type = PacketType.ACK,
-                packetId = randomBytes(16),
-                msgId = msgIdBytes,
-                priority = Priority.CONTROL,
-                hopCount = 0,
-                hopLimit = 1,
-                createdAt = nowSec,
-                expiresAt = nowSec + ACK_TTL_SEC,
-                copiesLeft = 1,
-                destTag = destTag,
-                routeHint = RouteHint.LOCAL,
-                powNonce = 0L,
-                payloadCiphertext = sealed,
-            )
+        val pkt = MrGramPacket(
+            v = MrGramPacket.PROTOCOL_VERSION,
+            type = PacketType.ACK,
+            packetId = randomBytes(16),
+            msgId = msgIdBytes,
+            priority = Priority.CONTROL,
+            hopCount = 0,
+            hopLimit = DIRECT_MSG_HOP_LIMIT,
+            createdAt = nowSec,
+            expiresAt = nowSec + ACK_TTL_SEC,
+            copiesLeft = 1,
+            destTag = destTag,
+            routeHint = RouteHint.LOCAL,
+            powNonce = 0L,
+            payloadCiphertext = sealed,
         )
+        return pkt to CborCodec.encodePacket(pkt)
     }
 
     private fun randomBytes(size: Int): ByteArray = ByteArray(size).also { random.nextBytes(it) }
 
     companion object {
         const val MAX_TEXT_BYTES = 16 * 1024
+        const val DIRECT_MSG_HOP_LIMIT = 7
+        const val MAX_CHANNEL_HOPS = 4
+        const val CHANNEL_POW_BITS = 12
+        const val SOS_HOP_LIMIT = 10
+        const val SOS_COPIES_LEFT = 5
         private const val MESSAGE_TTL_SEC = 48L * 3600L
+        private const val CHANNEL_TTL_SEC = 24L * 3600L
+        private const val SOS_TTL_SEC = 24L * 3600L
         private const val ACK_TTL_SEC = 3600L
+        private const val ROUTE_RETENTION_SEC = 15L * 60L
+        private const val DEFAULT_RSSI = -70
+        private val CHANNEL_SALT = "mrgram-channel-v1".toByteArray(Charsets.UTF_8)
+        private val SOS_DEST_TAG = ByteArray(12) { 0xFF.toByte() }
+
+        fun normalizeTopic(raw: String): String =
+            raw.trim().trimStart('#').lowercase().replace(Regex("[^a-z0-9_-]"), "").take(32)
+
+        fun channelChatId(normalizedTopic: String): String = "chan:$normalizedTopic"
+
+        fun isChannelChatId(chatId: String): Boolean = chatId.startsWith("chan:")
+
+        fun topicFromChatId(chatId: String): String = chatId.removePrefix("chan:")
+
+        fun deriveChannelKey(normalizedTopic: String, channelTag: ByteArray): ByteArray =
+            CryptoManager.hkdfSha256(
+                ikm = "chan:$normalizedTopic".toByteArray(Charsets.UTF_8),
+                salt = CHANNEL_SALT,
+                info = channelTag,
+                outLen = 32,
+            )
+
+        fun channelPowInput(destTag: ByteArray, msgId: ByteArray, createdAtSec: Long): ByteArray {
+            val buf = ByteBuffer.allocate(destTag.size + msgId.size + 8).order(ByteOrder.BIG_ENDIAN)
+            buf.put(destTag)
+            buf.put(msgId)
+            buf.putLong(createdAtSec)
+            return buf.array()
+        }
 
         fun appendTrace(existingJson: String, stage: String, atSec: Long, note: String): String {
             val arr = runCatching { JSONArray(existingJson) }.getOrElse { JSONArray() }

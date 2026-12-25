@@ -14,6 +14,7 @@ import com.mrgram.data.local.dao.LocalChannelDao
 import com.mrgram.data.local.dao.MessageDao
 import com.mrgram.data.local.dao.NeighborRouteDao
 import com.mrgram.data.local.dao.SeenPacketDao
+import com.mrgram.data.local.dao.SosFlareDao
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -29,7 +30,7 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): MrGramDatabase =
         Room.databaseBuilder(context, MrGramDatabase::class.java, MrGramDatabase.DB_NAME)
-            .fallbackToDestructiveMigration(false)
+            .addMigrations(MrGramDatabase.MIGRATION_1_2)
             .build()
 
     @Provides fun provideIdentityDao(db: MrGramDatabase): IdentityDao = db.identityDao()
@@ -42,6 +43,7 @@ object DatabaseModule {
     @Provides fun provideFileTransferDao(db: MrGramDatabase): FileTransferDao = db.fileTransferDao()
     @Provides fun provideLocalChannelDao(db: MrGramDatabase): LocalChannelDao = db.localChannelDao()
     @Provides fun provideBridgeConfigDao(db: MrGramDatabase): BridgeConfigDao = db.bridgeConfigDao()
+    @Provides fun provideSosFlareDao(db: MrGramDatabase): SosFlareDao = db.sosFlareDao()
 }
 
 @Module

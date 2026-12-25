@@ -49,7 +49,7 @@ class ChatRepository @Inject constructor(
 
     fun observeChatListItems(): Flow<List<ChatListItem>> = combine(
         contactDao.observeAll(),
-        messageDao.observeAllDesc(),
+        messageDao.observeAllDirectDesc(),
         meshRepository.nearbyPeers,
     ) { contacts, messagesDesc, peers ->
         val byChat = messagesDesc.groupBy { it.chatId }
@@ -75,7 +75,7 @@ class ChatRepository @Inject constructor(
         val frame = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             directMessageEngine.prepareOutboundText(contactId, text)
         }
-        daemonController.notifyOutboundQueued(frame.msgId)
+        daemonController.enqueueRoutedFrame(frame)
         return frame.msgId
     }
 

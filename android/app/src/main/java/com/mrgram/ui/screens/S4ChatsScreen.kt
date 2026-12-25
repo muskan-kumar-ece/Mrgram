@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -39,6 +40,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mrgram.data.repo.ChatListItem
 import com.mrgram.data.repo.ChatRepository
+import com.mrgram.data.repo.SosRepository
 import com.mrgram.ui.theme.MrGramTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,9 +57,13 @@ import javax.inject.Inject
 @HiltViewModel
 class S4ViewModel @Inject constructor(
     chatRepository: ChatRepository,
+    sosRepository: SosRepository,
 ) : ViewModel() {
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
+
+    val unreadSosCount: StateFlow<Int> = sosRepository.observeUnreadIncomingCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val chats: StateFlow<List<ChatListItem>> = combine(
         chatRepository.observeChatListItems(),
@@ -79,9 +85,11 @@ class S4ViewModel @Inject constructor(
 @Composable
 fun S4ChatsScreen(
     onOpenChat: (String) -> Unit,
+    onOpenSos: () -> Unit = {},
     viewModel: S4ViewModel = hiltViewModel(),
 ) {
     val chats by viewModel.chats.collectAsState()
+    val unreadSos by viewModel.unreadSosCount.collectAsState()
     val query by viewModel.query.collectAsState()
     val ext = MrGramTheme.colors
 
@@ -90,6 +98,32 @@ fun S4ChatsScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("Chats", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+        if (unreadSos > 0) {
+            Surface(
+                color = ext.dangerSoft,
+                border = BorderStroke(1.dp, ext.danger.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSos),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = ext.danger)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "$unreadSos Nearby SOS ${if (unreadSos == 1) "Flare" else "Flares"} Active",
+                            color = ext.danger,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text("Tap to view location, battery & hops in S10", style = MaterialTheme.typography.bodySmall, color = ext.danger)
+                    }
+                }
+            }
+        }
 
         OutlinedTextField(
             value = query,

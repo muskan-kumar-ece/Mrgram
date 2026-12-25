@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -40,8 +41,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mrgram.daemon.DirectMessageEngine
 import com.mrgram.data.local.entities.ContactEntity
 import com.mrgram.data.local.entities.MessageEntity
+import com.mrgram.data.repo.ChannelRepository
 import com.mrgram.data.repo.ChatRepository
 import com.mrgram.data.repo.IdentityRepository
 import com.mrgram.data.repo.MeshRepository
@@ -52,6 +55,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -64,16 +68,26 @@ import javax.inject.Inject
 class S8ViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val chatRepository: ChatRepository,
+    private val channelRepository: ChannelRepository,
     identityRepository: IdentityRepository,
     meshRepository: MeshRepository,
 ) : ViewModel() {
     val chatId: String = checkNotNull(savedStateHandle["chatId"])
+    val isChannelMode: Boolean = DirectMessageEngine.isChannelChatId(chatId)
+    val channelTopic: String = DirectMessageEngine.topicFromChatId(chatId)
 
-    val contact: StateFlow<ContactEntity?> = chatRepository.observeContact(chatId)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val contact: StateFlow<ContactEntity?> = if (isChannelMode) {
+        MutableStateFlow<ContactEntity?>(null).asStateFlow()
+    } else {
+        chatRepository.observeContact(chatId)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    }
 
-    val messages: StateFlow<List<MessageEntity>> = chatRepository.observeMessages(chatId)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val messages: StateFlow<List<MessageEntity>> = (if (isChannelMode) {
+        channelRepository.observeMessages(channelTopic)
+    } else {
+        chatRepository.observeMessages(chatId)
+    }).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val myUid: StateFlow<String?> = identityRepository.observeIdentity()
         .map { it?.uid }
@@ -81,7 +95,11 @@ class S8ViewModel @Inject constructor(
 
     val routeSubtitle: StateFlow<String> = meshRepository.nearbyPeers
         .map { peers ->
-            if (peers.isNotEmpty()) "1 BT hop (${peers.size} nearby)" else "Queued Offline"
+            if (isChannelMode) {
+                if (peers.isNotEmpty()) "Crowd Channel · ${peers.size} peers nearby" else "Crowd Channel · Offline"
+            } else {
+                if (peers.isNotEmpty()) "BT Mesh (${peers.size} nearby)" else "Queued Offline"
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "Queued Offline")
 
@@ -109,11 +127,16 @@ class S8ViewModel @Inject constructor(
         if (text.isEmpty()) return
         _draft.value = ""
         viewModelScope.launch {
-            runCatching { chatRepository.sendDirectText(chatId, text) }
-                .onFailure { err ->
-                    _draft.value = text
-                    _sendError.value = err.message ?: "Failed to queue message"
+            runCatching {
+                if (isChannelMode) {
+                    channelRepository.sendChannelMessage(channelTopic, text)
+                } else {
+                    chatRepository.sendDirectText(chatId, text)
                 }
+            }.onFailure { err ->
+                _draft.value = text
+                _sendError.value = err.message ?: "Failed to queue message"
+            }
         }
     }
 }
@@ -147,11 +170,28 @@ fun S8ConversationScreen(
                 title = {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(contact?.displayName ?: "Encrypted Chat", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Surface(color = ext.successSoft, shape = RoundedCornerShape(999.dp)) {
+                            Text(
+                                text = if (viewModel.isChannelMode) "#${viewModel.channelTopic}" else (contact?.displayName ?: "Encrypted Chat"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Surface(
+                                color = if (viewModel.isChannelMode) ext.primarySoft else ext.successSoft,
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
                                 Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(11.dp), tint = ext.success)
-                                    Text("E2EE", style = MaterialTheme.typography.labelSmall, color = ext.success, fontWeight = FontWeight.Bold)
+                                    Icon(
+                                        if (viewModel.isChannelMode) Icons.Default.Forum else Icons.Default.Lock,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(11.dp),
+                                        tint = if (viewModel.isChannelMode) MaterialTheme.colorScheme.primary else ext.success,
+                                    )
+                                    Text(
+                                        if (viewModel.isChannelMode) "PoW" else "E2EE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (viewModel.isChannelMode) MaterialTheme.colorScheme.primary else ext.success,
+                                        fontWeight = FontWeight.Bold,
+                                    )
                                 }
                             }
                         }
@@ -176,7 +216,11 @@ fun S8ConversationScreen(
                     item {
                         Surface(color = ext.primarySoft, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                             Text(
-                                "Messages are sealed with XChaCha20-Poly1305 before entering BLE transport. Tap any bubble to inspect its route trace (S11).",
+                                text = if (viewModel.isChannelMode) {
+                                    "Serverless Crowd Channel #${viewModel.channelTopic}. Messages carry a Hashcash PoW stamp and hop locally."
+                                } else {
+                                    "Messages are sealed with XChaCha20-Poly1305 before entering BLE transport. Tap any bubble to inspect its route trace (S11)."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(12.dp),
@@ -189,6 +233,7 @@ fun S8ConversationScreen(
                     MessageBubble(
                         message = msg,
                         isOutbound = isOutbound,
+                        showSenderLabel = viewModel.isChannelMode && !isOutbound,
                         onClick = { onOpenTrace(msg.msgId) },
                     )
                 }
@@ -211,7 +256,7 @@ fun S8ConversationScreen(
                     OutlinedTextField(
                         value = draft,
                         onValueChange = viewModel::onDraftChange,
-                        placeholder = { Text("Encrypted message…") },
+                        placeholder = { Text(if (viewModel.isChannelMode) "Post to #${viewModel.channelTopic}…" else "Encrypted message…") },
                         modifier = Modifier.weight(1f),
                         maxLines = 4,
                         shape = RoundedCornerShape(20.dp),
@@ -232,6 +277,7 @@ fun S8ConversationScreen(
 private fun MessageBubble(
     message: MessageEntity,
     isOutbound: Boolean,
+    showSenderLabel: Boolean,
     onClick: () -> Unit,
 ) {
     val ext = MrGramTheme.colors
@@ -245,6 +291,14 @@ private fun MessageBubble(
             modifier = Modifier.widthIn(max = 280.dp).clickable(onClick = onClick),
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (showSenderLabel) {
+                    Text(
+                        text = message.senderId,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
                 Text(
                     text = message.bodyOrMediaRef,
                     color = if (isOutbound) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,

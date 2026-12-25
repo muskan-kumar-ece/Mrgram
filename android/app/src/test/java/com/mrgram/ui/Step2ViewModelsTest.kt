@@ -93,7 +93,14 @@ class Step2ViewModelsTest {
             MessageEntity("m1", bob.uid, bob.uid, false, "Campfire ready", "TEXT", "DELIVERED", "[]", 120L, unread = true)
         )
 
-        val vm = S4ViewModel(chatRepo)
+        val sosRepo = com.mrgram.data.repo.SosRepository(
+            db.sosFlareDao(), engine,
+            object : com.mrgram.daemon.DeviceTelemetryProvider {
+                override fun readSnapshot() = com.mrgram.daemon.DeviceTelemetry(null, null, 85)
+            },
+            RecordingDaemon(),
+        )
+        val vm = S4ViewModel(chatRepo, sosRepo)
         val initial = vm.chats.first { it.isNotEmpty() }
         assertEquals(1, initial.size)
         assertEquals(1, initial.first().unreadCount)
@@ -124,15 +131,16 @@ class Step2ViewModelsTest {
         val firstQueued = kotlinx.coroutines.CompletableDeferred<String>()
         val awaitingDaemon = object : DaemonController {
             override fun ensureMeshRunning() {}
-            override fun notifyOutboundQueued(msgId: String) {
-                daemon.notifyOutboundQueued(msgId)
-                firstQueued.complete(msgId)
+            override fun enqueueRoutedFrame(frame: com.mrgram.daemon.OutboundFrame) {
+                daemon.notifyOutboundQueued(frame.msgId)
+                firstQueued.complete(frame.msgId)
             }
             override fun isRunning(): Boolean = true
         }
         val engine = DirectMessageEngine(db.identityDao(), db.contactDao(), db.messageDao(), db.seenPacketDao())
         val meshRepo = MeshRepository(db.neighborRouteDao(), db.gatewayDao(), db.dtnOutboxDao())
         val chatRepo = ChatRepository(db.contactDao(), db.messageDao(), idRepo, engine, awaitingDaemon, meshRepo)
+        val channelRepo = com.mrgram.data.repo.ChannelRepository(db.localChannelDao(), db.messageDao(), engine, awaitingDaemon)
         assertTrue(chatRepo.pairFromQrUri(peerIdRepo.buildSignedQrUri(), 100L) is QrPairResult.Success)
         peerDb.close()
 
@@ -140,7 +148,7 @@ class Step2ViewModelsTest {
             MessageEntity("in1", bob.uid, bob.uid, false, "Ping", "TEXT", "DELIVERED", "[]", 120L, unread = true)
         )
 
-        val vm = S8ViewModel(SavedStateHandle(mapOf("chatId" to bob.uid)), chatRepo, idRepo, meshRepo)
+        val vm = S8ViewModel(SavedStateHandle(mapOf("chatId" to bob.uid)), chatRepo, channelRepo, idRepo, meshRepo)
         assertEquals(false, db.messageDao().getById("in1")?.unread)
 
         vm.onDraftChange("Reply over BLE")

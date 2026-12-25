@@ -1,0 +1,133 @@
+package com.mrgram.daemon
+
+import com.mrgram.core.crypto.HexUtils
+import com.mrgram.core.protocol.MrGramPacket
+import com.mrgram.core.protocol.PacketType
+import com.mrgram.core.protocol.Priority
+import com.mrgram.daemon.ble.NearbyPeer
+import com.mrgram.data.local.entities.NeighborRouteEntity
+import java.util.PriorityQueue
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.random.Random
+
+data class RoutedOutboundItem(
+    val msgId: String,
+    val destTagHex: String,
+    val packetType: PacketType,
+    val priority: Int,
+    val createdAtSec: Long,
+    val wireBytes: ByteArray,
+    val excludePeerAddress: String? = null,
+    val forceFlood: Boolean = false,
+    val isRelayForward: Boolean = false,
+)
+
+/**
+ * Pure Kotlin Priority 0..4 Outbound Router implementing:
+ * - Priority Queue ordering: 0 (SOS_FLARE) > 1 (CONTROL/ACK) > 2 (TEXT) > 3 (FILE_CHUNK) > 4 (DTN)
+ * - Unicast-first delivery using symmetric neighbor_routes when fresh & reachable
+ * - Controlled jittered flood (20–120ms) with split-horizon exclusion when no unicast route exists
+ */
+@Singleton
+class OutboundRouterLoop(
+    private val routeTtlSec: Long = DEFAULT_ROUTE_TTL_SEC,
+) {
+    @Inject
+    constructor() : this(DEFAULT_ROUTE_TTL_SEC)
+    private data class QueuedEntry(
+        val item: RoutedOutboundItem,
+        val seq: Long,
+    ) : Comparable<QueuedEntry> {
+        override fun compareTo(other: QueuedEntry): Int {
+            val pCmp = item.priority.compareTo(other.item.priority)
+            if (pCmp != 0) return pCmp
+            val tCmp = item.createdAtSec.compareTo(other.item.createdAtSec)
+            if (tCmp != 0) return tCmp
+            return seq.compareTo(other.seq)
+        }
+    }
+
+    private val seqGen = AtomicLong(0L)
+    private val queue = PriorityQueue<QueuedEntry>()
+
+    @Synchronized
+    fun enqueue(item: RoutedOutboundItem) {
+        queue.add(QueuedEntry(item, seqGen.getAndIncrement()))
+    }
+
+    @Synchronized
+    fun pollNext(): RoutedOutboundItem? = queue.poll()?.item
+
+    @Synchronized
+    fun size(): Int = queue.size
+
+    @Synchronized
+    fun clear() {
+        queue.clear()
+    }
+
+    data class RoutingDecision(
+        val targets: List<NearbyPeer>,
+        val isUnicast: Boolean,
+        val jitterDelayMs: Long,
+    )
+
+    fun resolveTargets(
+        item: RoutedOutboundItem,
+        neighborRoute: NeighborRouteEntity?,
+        nearbyPeers: List<NearbyPeer>,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): RoutingDecision {
+        val eligible = nearbyPeers.filter { it.bluetoothAddress != item.excludePeerAddress }
+        if (eligible.isEmpty()) {
+            return RoutingDecision(targets = emptyList(), isUnicast = false, jitterDelayMs = 0L)
+        }
+
+        val allowUnicast = !item.forceFlood &&
+            item.priority != Priority.SOS_FLARE &&
+            item.packetType != PacketType.SOS_FLARE
+
+        if (allowUnicast && neighborRoute != null && (nowSec - neighborRoute.lastSeenAt) <= routeTtlSec) {
+            val nextHop = eligible.firstOrNull {
+                it.bluetoothAddress == neighborRoute.nextHopPeerId ||
+                    it.ephemeralNodeId == neighborRoute.nextHopPeerId
+            }
+            if (nextHop != null) {
+                return RoutingDecision(targets = listOf(nextHop), isUnicast = true, jitterDelayMs = 0L)
+            }
+        }
+
+        val jitter = if (item.isRelayForward || item.packetType == PacketType.SOS_FLARE) {
+            Random.nextLong(FLOOD_JITTER_MIN_MS, FLOOD_JITTER_MAX_MS + 1)
+        } else {
+            0L
+        }
+        return RoutingDecision(targets = eligible, isUnicast = false, jitterDelayMs = jitter)
+    }
+
+    companion object {
+        const val DEFAULT_ROUTE_TTL_SEC = 15L * 60L
+        const val FLOOD_JITTER_MIN_MS = 20L
+        const val FLOOD_JITTER_MAX_MS = 120L
+
+        fun fromPacket(
+            pkt: MrGramPacket,
+            wireBytes: ByteArray,
+            excludePeerAddress: String? = null,
+            forceFlood: Boolean = false,
+            isRelayForward: Boolean = false,
+        ): RoutedOutboundItem = RoutedOutboundItem(
+            msgId = HexUtils.toHex(pkt.msgId),
+            destTagHex = HexUtils.toHex(pkt.destTag),
+            packetType = pkt.type,
+            priority = pkt.priority,
+            createdAtSec = pkt.createdAt,
+            wireBytes = wireBytes,
+            excludePeerAddress = excludePeerAddress,
+            forceFlood = forceFlood,
+            isRelayForward = isRelayForward,
+        )
+    }
+}

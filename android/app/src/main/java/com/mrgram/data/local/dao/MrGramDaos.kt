@@ -14,6 +14,7 @@ import com.mrgram.data.local.entities.LocalChannelEntity
 import com.mrgram.data.local.entities.MessageEntity
 import com.mrgram.data.local.entities.NeighborRouteEntity
 import com.mrgram.data.local.entities.SeenPacketEntity
+import com.mrgram.data.local.entities.SosFlareEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -60,10 +61,13 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE chat_id = :chatId ORDER BY timestamp ASC")
     fun observeForChat(chatId: String): Flow<List<MessageEntity>>
 
-    @Query("SELECT * FROM messages ORDER BY timestamp DESC")
-    fun observeAllDesc(): Flow<List<MessageEntity>>
+    @Query("SELECT * FROM messages WHERE is_channel = 0 ORDER BY timestamp DESC")
+    fun observeAllDirectDesc(): Flow<List<MessageEntity>>
 
-    @Query("SELECT * FROM messages WHERE status IN ('QUEUED', 'RELAYED') AND sender_id = :myUid ORDER BY timestamp ASC")
+    @Query("SELECT * FROM messages WHERE is_channel = 1 ORDER BY timestamp DESC")
+    fun observeAllChannelDesc(): Flow<List<MessageEntity>>
+
+    @Query("SELECT * FROM messages WHERE status IN ('QUEUED', 'RELAYED') AND is_channel = 0 AND sender_id = :myUid ORDER BY timestamp ASC")
     suspend fun getPendingOutbound(myUid: String): List<MessageEntity>
 
     @Query("SELECT * FROM messages WHERE msg_id = :msgId LIMIT 1")
@@ -159,8 +163,17 @@ interface LocalChannelDao {
     @Query("SELECT * FROM local_channels ORDER BY last_activity_at DESC")
     fun observeAll(): Flow<List<LocalChannelEntity>>
 
+    @Query("SELECT * FROM local_channels WHERE dest_tag = :destTag LIMIT 1")
+    suspend fun getByDestTag(destTag: String): LocalChannelEntity?
+
+    @Query("SELECT * FROM local_channels WHERE topic = :topic LIMIT 1")
+    suspend fun getByTopic(topic: String): LocalChannelEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(channel: LocalChannelEntity)
+
+    @Query("UPDATE local_channels SET last_activity_at = :lastActivityAt WHERE topic = :topic")
+    suspend fun touchActivity(topic: String, lastActivityAt: Long)
 
     @Query("DELETE FROM local_channels WHERE topic = :topic")
     suspend fun delete(topic: String)
@@ -176,4 +189,28 @@ interface BridgeConfigDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(config: BridgeConfigEntity)
+}
+
+@Dao
+interface SosFlareDao {
+    @Query("SELECT * FROM sos_flares WHERE expires_at > :nowSec ORDER BY timestamp DESC, min_hops ASC")
+    fun observeActive(nowSec: Long): Flow<List<SosFlareEntity>>
+
+    @Query("SELECT COUNT(*) FROM sos_flares WHERE expires_at > :nowSec AND unread = 1 AND is_mine = 0")
+    fun observeUnreadIncomingCount(nowSec: Long): Flow<Int>
+
+    @Query("SELECT * FROM sos_flares WHERE msg_id = :msgId LIMIT 1")
+    suspend fun getById(msgId: String): SosFlareEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(flare: SosFlareEntity): Long
+
+    @Query("UPDATE sos_flares SET min_hops = :hops WHERE msg_id = :msgId AND min_hops > :hops")
+    suspend fun updateMinHopsIfLower(msgId: String, hops: Int)
+
+    @Query("UPDATE sos_flares SET unread = 0 WHERE unread = 1")
+    suspend fun acknowledgeAll()
+
+    @Query("DELETE FROM sos_flares WHERE expires_at <= :nowSec")
+    suspend fun pruneExpired(nowSec: Long)
 }

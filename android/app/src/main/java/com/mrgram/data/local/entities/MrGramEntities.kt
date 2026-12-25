@@ -150,3 +150,22 @@ data class BridgeConfigEntity(
     @ColumnInfo(name = "onboarding_done") val onboardingDone: Boolean = false,
     @ColumnInfo(name = "helped_deliver_count") val helpedDeliverCount: Int = 0,
 )
+
+@Entity(
+    tableName = "sos_flares",
+    indices = [Index(value = ["timestamp"])],
+)
+data class SosFlareEntity(
+    @PrimaryKey @ColumnInfo(name = "msg_id") val msgId: String,
+    @ColumnInfo(name = "sender_uid") val senderUid: String,
+    @ColumnInfo(name = "sender_name") val senderName: String,
+    val condition: String, // Medical | Trapped | Lost | Safe
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    @ColumnInfo(name = "battery_pct") val batteryPct: Int = -1,
+    @ColumnInfo(name = "min_hops") val minHops: Int = 0,
+    val timestamp: Long,
+    @ColumnInfo(name = "expires_at") val expiresAt: Long,
+    val unread: Boolean = true,
+    @ColumnInfo(name = "is_mine") val isMine: Boolean = false,
+)

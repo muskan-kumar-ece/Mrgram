@@ -2,6 +2,8 @@ package com.mrgram.data.local
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.mrgram.data.local.dao.BridgeConfigDao
 import com.mrgram.data.local.dao.ContactDao
 import com.mrgram.data.local.dao.DtnOutboxDao
@@ -12,6 +14,7 @@ import com.mrgram.data.local.dao.LocalChannelDao
 import com.mrgram.data.local.dao.MessageDao
 import com.mrgram.data.local.dao.NeighborRouteDao
 import com.mrgram.data.local.dao.SeenPacketDao
+import com.mrgram.data.local.dao.SosFlareDao
 import com.mrgram.data.local.entities.BridgeConfigEntity
 import com.mrgram.data.local.entities.ContactEntity
 import com.mrgram.data.local.entities.DtnOutboxEntity
@@ -22,6 +25,7 @@ import com.mrgram.data.local.entities.LocalChannelEntity
 import com.mrgram.data.local.entities.MessageEntity
 import com.mrgram.data.local.entities.NeighborRouteEntity
 import com.mrgram.data.local.entities.SeenPacketEntity
+import com.mrgram.data.local.entities.SosFlareEntity
 
 @Database(
     entities = [
@@ -35,8 +39,9 @@ import com.mrgram.data.local.entities.SeenPacketEntity
         FileTransferEntity::class,
         LocalChannelEntity::class,
         BridgeConfigEntity::class,
+        SosFlareEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class MrGramDatabase : RoomDatabase() {
@@ -50,8 +55,34 @@ abstract class MrGramDatabase : RoomDatabase() {
     abstract fun fileTransferDao(): FileTransferDao
     abstract fun localChannelDao(): LocalChannelDao
     abstract fun bridgeConfigDao(): BridgeConfigDao
+    abstract fun sosFlareDao(): SosFlareDao
 
     companion object {
         const val DB_NAME = "mrgram.db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sos_flares` (
+                        `msg_id` TEXT NOT NULL,
+                        `sender_uid` TEXT NOT NULL,
+                        `sender_name` TEXT NOT NULL,
+                        `condition` TEXT NOT NULL,
+                        `latitude` REAL,
+                        `longitude` REAL,
+                        `battery_pct` INTEGER NOT NULL,
+                        `min_hops` INTEGER NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `expires_at` INTEGER NOT NULL,
+                        `unread` INTEGER NOT NULL,
+                        `is_mine` INTEGER NOT NULL,
+                        PRIMARY KEY(`msg_id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sos_flares_timestamp` ON `sos_flares` (`timestamp`)")
+            }
+        }
     }
 }
