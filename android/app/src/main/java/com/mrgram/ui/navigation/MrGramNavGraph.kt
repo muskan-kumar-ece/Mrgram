@@ -8,6 +8,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.mrgram.ui.screens.MainShellScreen
+import com.mrgram.ui.screens.S10SosFlareScreen
 import com.mrgram.ui.screens.S1WelcomeScreen
 import com.mrgram.ui.screens.S2PermissionsScreen
 import com.mrgram.ui.screens.S3PresetScreen
@@ -15,8 +16,30 @@ import com.mrgram.ui.screens.S8ConversationScreen
 import com.mrgram.ui.screens.S9QrContactScreen
 import com.mrgram.ui.screens.StepPlaceholderScreen
 
+sealed class DeepLinkTarget {
+    data object Sos : DeepLinkTarget()
+    data class Chat(val chatId: String) : DeepLinkTarget()
+
+    companion object {
+        fun fromIntentExtras(chatId: String?, openSos: Boolean): DeepLinkTarget? = when {
+            openSos -> Sos
+            !chatId.isNullOrBlank() -> Chat(chatId.trim())
+            else -> null
+        }
+
+        fun toRoute(target: DeepLinkTarget): String = when (target) {
+            Sos -> Routes.S10_SOS
+            is Chat -> Routes.s8(target.chatId)
+        }
+    }
+}
+
 @Composable
-fun MrGramNavGraph(startDestination: String) {
+fun MrGramNavGraph(
+    startDestination: String,
+    pendingDeepLink: DeepLinkTarget? = null,
+    onDeepLinkConsumed: () -> Unit = {},
+) {
     val navController = rememberNavController()
 
     // If BLE permission is revoked while app is backgrounded, warm resume redirects straight to S2.
@@ -26,6 +49,16 @@ fun MrGramNavGraph(startDestination: String) {
             navController.navigate(Routes.s2(returning = true)) {
                 popUpTo(0) { inclusive = true }
             }
+        }
+    }
+
+    // Consume incoming notification deep-links once the user is cleared into MAIN_SHELL.
+    LaunchedEffect(startDestination, pendingDeepLink) {
+        if (startDestination == Routes.MAIN_SHELL && pendingDeepLink != null) {
+            navController.navigate(DeepLinkTarget.toRoute(pendingDeepLink)) {
+                launchSingleTop = true
+            }
+            onDeepLinkConsumed()
         }
     }
 
@@ -103,7 +136,7 @@ fun MrGramNavGraph(startDestination: String) {
         }
 
         composable(Routes.S10_SOS) {
-            com.mrgram.ui.screens.S10SosFlareScreen(
+            S10SosFlareScreen(
                 onBack = { navController.popBackStack() },
             )
         }

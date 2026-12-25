@@ -51,13 +51,34 @@ class ChatRepository @Inject constructor(
         contactDao.observeAll(),
         messageDao.observeAllDirectDesc(),
         meshRepository.nearbyPeers,
-    ) { contacts, messagesDesc, peers ->
+        meshRepository.observeNeighborRoutes(),
+    ) { contacts, messagesDesc, peers, routes ->
+        val nowSec = System.currentTimeMillis() / 1000L
         val byChat = messagesDesc.groupBy { it.chatId }
         val hasDirectPeers = peers.isNotEmpty()
+        val freshRoutesByTag = routes
+            .filter { !it.destTag.startsWith("ack:") && (nowSec - it.lastSeenAt) <= 900L }
+            .associateBy { it.destTag }
+
         contacts.map { contact ->
             val thread = byChat[contact.userId].orEmpty()
             val latest = thread.firstOrNull() // already DESC
             val unread = thread.count { it.unread }
+
+            val matchedRoute = runCatching {
+                val secret = HexUtils.fromHex(contact.sharedRendezvousSecret)
+                com.mrgram.core.crypto.RotatingTagGenerator.acceptableTags(secret, nowSec)
+                    .mapNotNull { freshRoutesByTag[it] }
+                    .minByOrNull { it.hopCount }
+            }.getOrNull()
+
+            val reachLabel = when {
+                matchedRoute != null && matchedRoute.hopCount <= 1 -> "Direct BT"
+                matchedRoute != null -> "${matchedRoute.hopCount} BT hops"
+                hasDirectPeers -> "BT Mesh"
+                else -> "DTN Queued"
+            }
+
             ChatListItem(
                 userId = contact.userId,
                 displayName = contact.displayName,
@@ -65,8 +86,8 @@ class ChatRepository @Inject constructor(
                 lastMessagePreview = latest?.bodyOrMediaRef ?: "QR-verified · Start encrypted chat",
                 lastTimestampSec = latest?.timestamp,
                 unreadCount = unread,
-                reachabilityLabel = if (hasDirectPeers) "BT Mesh" else "DTN Queued",
-                isDirectlyReachable = hasDirectPeers,
+                reachabilityLabel = reachLabel,
+                isDirectlyReachable = hasDirectPeers || matchedRoute != null,
             )
         }.sortedByDescending { it.lastTimestampSec ?: 0L }
     }

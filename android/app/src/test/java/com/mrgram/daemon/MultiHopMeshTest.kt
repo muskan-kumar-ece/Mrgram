@@ -249,4 +249,64 @@ class MultiHopMeshTest {
         assertEquals(15, bAllowed)
         assertEquals(35L, engB.rateLimiter.throttledCount)
     }
+
+    @Test
+    fun `zero-powNonce Crowd Channel message is rejected even by subscribed nodes`() = runTest {
+        val t0 = 1_797_916_200L
+        val fakeDaemon = object : DaemonController {
+            override fun ensureMeshRunning() {}
+            override fun isRunning() = true
+        }
+        val idA = IdentityRepository(dbA.identityDao(), FakeVault())
+        val idC = IdentityRepository(dbC.identityDao(), FakeVault())
+        idA.createIdentity("Alice", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { it.toByte() }), nowEpochSec = t0)
+        idC.createIdentity("Charlie", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { (it + 32).toByte() }), nowEpochSec = t0)
+
+        val engA = DirectMessageEngine(dbA.identityDao(), dbA.contactDao(), dbA.messageDao(), dbA.seenPacketDao(), dbA.neighborRouteDao(), dbA.localChannelDao(), dbA.sosFlareDao(), dbA.dtnOutboxDao())
+        val engC = DirectMessageEngine(dbC.identityDao(), dbC.contactDao(), dbC.messageDao(), dbC.seenPacketDao(), dbC.neighborRouteDao(), dbC.localChannelDao(), dbC.sosFlareDao(), dbC.dtnOutboxDao())
+        ChannelRepository(dbC.localChannelDao(), dbC.messageDao(), engC, fakeDaemon).joinOrCreateChannel("main-stage", 2, t0)
+
+        val validFrame = engA.prepareChannelText("main-stage", "Legit message", 2, t0)
+        val zeroPowPkt = CborCodec.decodePacket(validFrame.wireBytes).copy(
+            packetId = ByteArray(16) { 0x55 },
+            powNonce = 0L,
+        )
+        val res = engC.handleIncomingFrame(CborCodec.encodePacket(zeroPowPkt), "Spammer", nowSec = t0)
+        assertTrue(res is IncomingPacketResult.Dropped)
+    }
+
+    @Test
+    fun `SOS Flare sanitizes bidi-override names, unknown conditions, and out-of-range GPS`() = runTest {
+        val t0 = 1_797_916_200L
+        val idC = IdentityRepository(dbC.identityDao(), FakeVault())
+        idC.createIdentity("Charlie", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { (it + 32).toByte() }), nowEpochSec = t0)
+        val engC = DirectMessageEngine(dbC.identityDao(), dbC.contactDao(), dbC.messageDao(), dbC.seenPacketDao(), dbC.neighborRouteDao(), dbC.localChannelDao(), dbC.sosFlareDao(), dbC.dtnOutboxDao())
+
+        val badJson = """{"uid":"attacker1","name":"Att\u202Eacker\nX","cond":"FakeCondition","lat":999.0,"lon":-200.0,"bat":500,"ts":$t0}"""
+        val pkt = CborCodec.encodePacket(
+            MrGramPacket(
+                type = PacketType.SOS_FLARE,
+                packetId = ByteArray(16) { 0x12 },
+                msgId = ByteArray(16) { 0x34 },
+                priority = Priority.SOS_FLARE,
+                hopCount = 0,
+                hopLimit = 5,
+                createdAt = t0,
+                expiresAt = t0 + 3600,
+                copiesLeft = 5,
+                destTag = ByteArray(12) { 0xFF.toByte() },
+                routeHint = RouteHint.DTN,
+                powNonce = 0L,
+                payloadCiphertext = badJson.toByteArray(Charsets.UTF_8),
+            )
+        )
+        val res = engC.handleIncomingFrame(pkt, "Peer", nowSec = t0)
+        assertTrue(res is IncomingPacketResult.SosReceived)
+        val flare = (res as IncomingPacketResult.SosReceived).flare
+        assertEquals("AttackerX", flare.senderName)
+        assertEquals("Emergency", flare.condition)
+        assertEquals(null, flare.latitude)
+        assertEquals(null, flare.longitude)
+        assertEquals(-1, flare.batteryPct)
+    }
 }

@@ -93,15 +93,19 @@ class S8ViewModel @Inject constructor(
         .map { it?.uid }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val routeSubtitle: StateFlow<String> = meshRepository.nearbyPeers
-        .map { peers ->
-            if (isChannelMode) {
-                if (peers.isNotEmpty()) "Crowd Channel · ${peers.size} peers nearby" else "Crowd Channel · Offline"
-            } else {
-                if (peers.isNotEmpty()) "BT Mesh (${peers.size} nearby)" else "Queued Offline"
-            }
+    private val _channelHopRadius = MutableStateFlow(2)
+
+    val routeSubtitle: StateFlow<String> = kotlinx.coroutines.flow.combine(
+        meshRepository.nearbyPeers,
+        _channelHopRadius,
+    ) { peers, hops ->
+        if (isChannelMode) {
+            val hopText = if (hops == 1) "1 hop" else "$hops hops"
+            if (peers.isNotEmpty()) "$hopText · ${peers.size} peers nearby" else "$hopText · Offline"
+        } else {
+            if (peers.isNotEmpty()) "BT Mesh (${peers.size} nearby)" else "Queued Offline"
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "Queued Offline")
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "Queued Offline")
 
     private val _draft = MutableStateFlow("")
     val draft: StateFlow<String> = _draft.asStateFlow()
@@ -111,6 +115,11 @@ class S8ViewModel @Inject constructor(
 
     init {
         markRead()
+        if (isChannelMode) {
+            viewModelScope.launch {
+                channelRepository.getChannel(channelTopic)?.let { _channelHopRadius.value = it.hopRadius }
+            }
+        }
     }
 
     fun markRead() {

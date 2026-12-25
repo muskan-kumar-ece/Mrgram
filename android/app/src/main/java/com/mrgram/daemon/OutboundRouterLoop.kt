@@ -22,6 +22,7 @@ data class RoutedOutboundItem(
     val excludePeerAddress: String? = null,
     val forceFlood: Boolean = false,
     val isRelayForward: Boolean = false,
+    val retriesRemaining: Int = 2,
 )
 
 /**

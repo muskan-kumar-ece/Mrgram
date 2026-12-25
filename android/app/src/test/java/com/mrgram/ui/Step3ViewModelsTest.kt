@@ -174,4 +174,53 @@ class Step3ViewModelsTest {
         s10Vm.acknowledgeAll()
         assertEquals(0, s4Vm.unreadSosCount.first { it == 0 })
     }
+
+    @Test
+    fun `S4ViewModel computes Direct BT and K BT hops from neighbor_routes and DeepLinkTarget resolves routes`() = runTest(testDispatcher) {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val idRepo = IdentityRepository(db.identityDao(), FakeVault())
+        val peerDb = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), MrGramDatabase::class.java)
+            .allowMainThreadQueries().setQueryExecutor { it.run() }.setTransactionExecutor { it.run() }.build()
+        val peerIdRepo = IdentityRepository(peerDb.identityDao(), FakeVault())
+
+        idRepo.createIdentity("Alice", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { it.toByte() }), nowEpochSec = nowSec)
+        val bob = peerIdRepo.createIdentity("Bob", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { (it + 16).toByte() }), nowEpochSec = nowSec)
+
+        val engine = DirectMessageEngine(db.identityDao(), db.contactDao(), db.messageDao(), db.seenPacketDao(), db.neighborRouteDao(), db.localChannelDao(), db.sosFlareDao(), db.dtnOutboxDao())
+        val meshRepo = MeshRepository(db.neighborRouteDao(), db.gatewayDao(), db.dtnOutboxDao())
+        val daemon = object : DaemonController {
+            override fun ensureMeshRunning() {}
+            override fun isRunning() = true
+        }
+        val chatRepo = ChatRepository(db.contactDao(), db.messageDao(), idRepo, engine, daemon, meshRepo)
+        val sosRepo = SosRepository(db.sosFlareDao(), engine, object : DeviceTelemetryProvider {
+            override fun readSnapshot() = DeviceTelemetry(null, null, 90)
+        }, daemon)
+
+        assertTrue(chatRepo.pairFromQrUri(peerIdRepo.buildSignedQrUri(), nowSec) is com.mrgram.data.repo.QrPairResult.Success)
+        val contact = db.contactDao().getById(bob.uid)!!
+        peerDb.close()
+
+        val tagHex = com.mrgram.core.crypto.HexUtils.toHex(
+            com.mrgram.core.crypto.RotatingTagGenerator.deriveDestTag(
+                com.mrgram.core.crypto.HexUtils.fromHex(contact.sharedRendezvousSecret),
+                nowSec,
+            )
+        )
+        val s4Vm = S4ViewModel(chatRepo, sosRepo)
+
+        // 2-hop learned route -> "2 BT hops"
+        db.neighborRouteDao().upsert(com.mrgram.data.local.entities.NeighborRouteEntity(tagHex, "ADDR_B", 2, -72, nowSec))
+        assertEquals("2 BT hops", s4Vm.chats.first { it.isNotEmpty() }.first().reachabilityLabel)
+
+        // 1-hop learned route -> "Direct BT"
+        db.neighborRouteDao().upsert(com.mrgram.data.local.entities.NeighborRouteEntity(tagHex, "ADDR_BOB", 1, -55, nowSec))
+        assertEquals("Direct BT", s4Vm.chats.first { it.firstOrNull()?.reachabilityLabel == "Direct BT" }.first().reachabilityLabel)
+
+        // Deep-link verification
+        val sosLink = com.mrgram.ui.navigation.DeepLinkTarget.fromIntentExtras(null, true)
+        assertEquals(com.mrgram.ui.navigation.Routes.S10_SOS, com.mrgram.ui.navigation.DeepLinkTarget.toRoute(sosLink!!))
+        val chatLink = com.mrgram.ui.navigation.DeepLinkTarget.fromIntentExtras("chan:main-stage", false)
+        assertEquals(com.mrgram.ui.navigation.Routes.s8("chan:main-stage"), com.mrgram.ui.navigation.DeepLinkTarget.toRoute(chatLink!!))
+    }
 }

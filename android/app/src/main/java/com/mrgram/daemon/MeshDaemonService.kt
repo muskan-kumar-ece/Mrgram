@@ -294,6 +294,10 @@ class MeshDaemonService : Service() {
         val peers = peerRegistry.snapshotSortedBySignal()
         if (peers.isEmpty() || !isBluetoothEnabled()) return
 
+        val nowMs = System.currentTimeMillis()
+        val nowSec = nowMs / 1000L
+        val deferredRetries = ArrayList<RoutedOutboundItem>()
+
         while (true) {
             val item = outboundRouterLoop.pollNext() ?: break
             val route = when {
@@ -304,16 +308,33 @@ class MeshDaemonService : Service() {
                 else -> null
             }
             val decision = outboundRouterLoop.resolveTargets(item, route, peers)
-            if (decision.targets.isEmpty()) continue
+            if (decision.targets.isEmpty()) {
+                if (item.retriesRemaining > 0 && (item.packetType == PacketType.SOS_FLARE || item.forceFlood)) {
+                    deferredRetries.add(item.copy(retriesRemaining = item.retriesRemaining - 1))
+                }
+                continue
+            }
             if (decision.jitterDelayMs > 0L) delay(decision.jitterDelayMs)
 
+            var anySent = false
             for (peer in decision.targets) {
+                if (!item.isRelayForward && item.packetType == PacketType.MSG && !item.forceFlood) {
+                    deliveryTracker.recordAttempt(item.msgId, peer.ephemeralNodeId, nowMs)
+                }
                 val sent = gattTransport.sendPacket(peer.bluetoothAddress, item.wireBytes)
-                if (sent && !item.isRelayForward && item.packetType == PacketType.MSG) {
-                    directMessageEngine.markRelayed(item.msgId, "Peer #${peer.ephemeralNodeId.take(4)}")
+                if (sent) {
+                    anySent = true
+                    if (!item.isRelayForward && item.packetType == PacketType.MSG) {
+                        directMessageEngine.markRelayed(item.msgId, "Peer #${peer.ephemeralNodeId.take(4)}", nowSec)
+                    }
                 }
             }
+            if (!anySent && item.retriesRemaining > 0 && (item.packetType == PacketType.SOS_FLARE || item.forceFlood)) {
+                deferredRetries.add(item.copy(retriesRemaining = item.retriesRemaining - 1))
+            }
         }
+
+        deferredRetries.forEach { outboundRouterLoop.enqueue(it) }
     }
 
     private suspend fun flushPendingOutboundRetries() {

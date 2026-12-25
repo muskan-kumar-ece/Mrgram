@@ -1,5 +1,6 @@
 package com.mrgram
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,6 +13,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -19,6 +21,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mrgram.daemon.DaemonController
+import com.mrgram.ui.navigation.DeepLinkTarget
 import com.mrgram.ui.navigation.LaunchDestination
 import com.mrgram.ui.navigation.LaunchViewModel
 import com.mrgram.ui.navigation.MrGramNavGraph
@@ -31,8 +34,15 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
     @Inject lateinit var daemonController: DaemonController
 
+    private val pendingDeepLink = mutableStateOf<DeepLinkTarget?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingDeepLink.value = DeepLinkTarget.fromIntentExtras(
+            chatId = intent?.getStringExtra("chat_id"),
+            openSos = intent?.getBooleanExtra("open_sos", false) ?: false,
+        )
+
         setContent {
             MrGramTheme {
                 Surface(
@@ -42,6 +52,7 @@ class MainActivity : ComponentActivity() {
                     val launchVm: LaunchViewModel = hiltViewModel()
                     val dest by launchVm.destination.collectAsState()
                     val lifecycleOwner = LocalLifecycleOwner.current
+                    val deepLink by pendingDeepLink
 
                     DisposableEffect(lifecycleOwner) {
                         val observer = LifecycleEventObserver { _, event ->
@@ -68,10 +79,21 @@ class MainActivity : ComponentActivity() {
 
                         is LaunchDestination.Resolved -> MrGramNavGraph(
                             startDestination = current.route,
+                            pendingDeepLink = deepLink,
+                            onDeepLinkConsumed = { pendingDeepLink.value = null },
                         )
                     }
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingDeepLink.value = DeepLinkTarget.fromIntentExtras(
+            chatId = intent.getStringExtra("chat_id"),
+            openSos = intent.getBooleanExtra("open_sos", false),
+        )
     }
 }

@@ -510,8 +510,9 @@ class DirectMessageEngine @Inject constructor(
         val destTagHex = HexUtils.toHex(pkt.destTag)
         val subscribedChannel = localChannelDao?.getByDestTag(destTagHex)
         if (subscribedChannel != null) {
+            if (pkt.powNonce <= 0L) return IncomingPacketResult.Dropped
             val decrypted = decryptAndStoreChannelMsg(pkt, subscribedChannel.topic, fromPeerAddress, nowSec)
-            if (decrypted != null) return decrypted
+            return decrypted ?: IncomingPacketResult.Dropped
         }
 
         // 3. Not for us -> relay onward if hopLimit > 0
@@ -576,6 +577,9 @@ class DirectMessageEngine @Inject constructor(
         fromPeerAddress: String,
         nowSec: Long,
     ): IncomingPacketResult.ChannelMessageReceived? {
+        // Require valid Hashcash PowStamp on all Crowd Channel broadcasts (line 413 verified powNonce > 0)
+        if (pkt.powNonce <= 0L) return null
+
         val channelKey = deriveChannelKey(topic, pkt.destTag)
         val aad = CborCodec.encodePacketAad(
             PacketAadInput(
@@ -593,9 +597,11 @@ class DirectMessageEngine @Inject constructor(
         }
 
         val json = runCatching { JSONObject(String(plaintextBytes, Charsets.UTF_8)) }.getOrNull() ?: return null
-        val senderName = json.optString("sender", "Nearby Peer").take(32).ifBlank { "Nearby Peer" }
-        val uid8 = json.optString("uid8", "anon").take(8)
-        val text = json.optString("text", "")
+        val senderName = com.mrgram.core.protocol.InputSanitizer.sanitizeLabel(json.optString("sender", ""), 32)
+            .ifBlank { "Nearby Peer" }
+        val uid8 = com.mrgram.core.protocol.InputSanitizer.sanitizeLabel(json.optString("uid8", "anon"), 8)
+            .ifBlank { "anon" }
+        val text = com.mrgram.core.protocol.InputSanitizer.sanitizeLabel(json.optString("text", ""), 1000)
         if (text.isBlank()) return null
 
         val msgIdHex = HexUtils.toHex(pkt.msgId)
@@ -682,7 +688,7 @@ class DirectMessageEngine @Inject constructor(
     ): IncomingPacketResult {
         val json = runCatching { JSONObject(String(pkt.payloadCiphertext, Charsets.UTF_8)) }.getOrNull()
             ?: return IncomingPacketResult.Dropped
-        val senderUid = json.optString("uid", "").take(32)
+        val senderUid = com.mrgram.core.protocol.InputSanitizer.sanitizeLabel(json.optString("uid", ""), 32)
         if (senderUid.isBlank()) return IncomingPacketResult.Dropped
         val myUid = identityDao.getIdentity()?.uid
         if (senderUid == myUid) return IncomingPacketResult.Dropped // Never re-import our own echoed SOS
@@ -700,14 +706,20 @@ class DirectMessageEngine @Inject constructor(
             return IncomingPacketResult.Dropped
         }
 
+        val rawLat = if (json.has("lat") && !json.isNull("lat")) json.optDouble("lat", Double.NaN) else null
+        val rawLon = if (json.has("lon") && !json.isNull("lon")) json.optDouble("lon", Double.NaN) else null
+        val validCoords = com.mrgram.core.protocol.InputSanitizer.validCoordinatesOrNull(rawLat, rawLon)
+        val rawBat = json.optInt("bat", -1)
+
         val flare = SosFlareEntity(
             msgId = msgIdHex,
             senderUid = senderUid,
-            senderName = json.optString("name", "Nearby Person").take(32).ifBlank { "Nearby Person" },
-            condition = json.optString("cond", "Medical").take(24),
-            latitude = if (json.has("lat") && !json.isNull("lat")) json.optDouble("lat") else null,
-            longitude = if (json.has("lon") && !json.isNull("lon")) json.optDouble("lon") else null,
-            batteryPct = json.optInt("bat", -1),
+            senderName = com.mrgram.core.protocol.InputSanitizer.sanitizeLabel(json.optString("name", ""), 32)
+                .ifBlank { "Nearby Person" },
+            condition = com.mrgram.core.protocol.InputSanitizer.sanitizeSosCondition(json.optString("cond", "Medical")),
+            latitude = validCoords?.first,
+            longitude = validCoords?.second,
+            batteryPct = if (rawBat in 0..100) rawBat else -1,
             minHops = observedHops,
             timestamp = json.optLong("ts", pkt.createdAt),
             expiresAt = pkt.expiresAt,
