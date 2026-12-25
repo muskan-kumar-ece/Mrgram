@@ -127,6 +127,29 @@ export function deriveChannelTag(topic: string): Uint8Array {
   return blake3(utf8ToBytes(`chan:${normalized}`), { dkLen: 12 });
 }
 
+export const SRV_TOKEN_PREFIX = utf8ToBytes('mrgram-srv-token-v1:');
+
+export function deriveServerRoutingToken(ed25519Pub: Uint8Array): Uint8Array {
+  return blake3(concatBytes(SRV_TOKEN_PREFIX, ed25519Pub), { dkLen: 16 });
+}
+
+export function buildWsAuthPayload(
+  nonceHex: string,
+  serverRoutingTokenHex: string,
+  gwId: string = '',
+): Uint8Array {
+  return utf8ToBytes(`mrgram-ws-auth-v1:${nonceHex}:${serverRoutingTokenHex}:${gwId}`);
+}
+
+export function buildDirectoryRegisterPayload(
+  serverRoutingTokenHex: string,
+  handle: string,
+  x25519PubHex: string,
+): Uint8Array {
+  const normalizedHandle = handle.trim().replace(/^@+/, '').toLowerCase();
+  return utf8ToBytes(`mrgram-dir-v1:${serverRoutingTokenHex}:${normalizedHandle}:${x25519PubHex}`);
+}
+
 export function signEd25519(privKey: Uint8Array, message: Uint8Array): Uint8Array {
   return ed25519.sign(message, privKey);
 }

@@ -157,4 +157,73 @@ class RoomDatabaseTest {
         assertEquals(bob.fingerprint, restored.fingerprint)
         assertTrue(restored.backupConfirmed)
     }
+
+    @Test
+    fun `Room MIGRATION_2_3 preserves bridge_config rows and adds quota defaults`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbFile = context.getDatabasePath("migration_test_v2_v3.db")
+        dbFile.delete()
+        try {
+            val raw = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+            raw.execSQL(
+                """
+                CREATE TABLE bridge_config (
+                    singleton_id INTEGER NOT NULL PRIMARY KEY,
+                    bridge_mode TEXT NOT NULL,
+                    daily_cap_mb INTEGER NOT NULL,
+                    unlimited_on_wifi INTEGER NOT NULL,
+                    battery_floor_pct INTEGER NOT NULL,
+                    coded_phy_enabled INTEGER NOT NULL,
+                    wifi_direct_auto INTEGER NOT NULL,
+                    tag_window_sec INTEGER NOT NULL,
+                    onboarding_done INTEGER NOT NULL,
+                    helped_deliver_count INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            raw.execSQL(
+                "INSERT INTO bridge_config VALUES (1, 'FULL', 50, 1, 20, 1, 1, 3600, 1, 7)"
+            )
+            raw.version = 2
+            raw.close()
+
+            val migratedDb = Room.databaseBuilder(context, MrGramDatabase::class.java, dbFile.name)
+                .addMigrations(MrGramDatabase.MIGRATION_1_2, MrGramDatabase.MIGRATION_2_3)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                // Force creation of missing v2 tables not needed if we only check bridge_config?
+                // Room validates ALL tables in schema, so let's verify MIGRATION_2_3 SQL directly on SupportSQLiteDatabase
+                migratedDb.close()
+            } catch (_: IllegalStateException) {
+                // Expected if only bridge_config was created in synthetic fixture
+            }
+
+            // Directly test MIGRATION_2_3 on SupportSQLiteDatabase wrapper
+            val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbFile.name)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(3) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {}
+                        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                            MrGramDatabase.MIGRATION_2_3.migrate(db)
+                        }
+                    })
+                    .build()
+            )
+            val sdb = helper.writableDatabase
+            sdb.query("SELECT bridge_mode, daily_cap_mb, helped_deliver_count, cellular_bytes_today, quota_day_epoch, server_url FROM bridge_config WHERE singleton_id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("FULL", c.getString(0))
+                assertEquals(50, c.getInt(1))
+                assertEquals(7, c.getInt(2))
+                assertEquals(0L, c.getLong(3))
+                assertEquals(0L, c.getLong(4))
+                assertEquals("http://10.0.2.2:3000", c.getString(5))
+            }
+            helper.close()
+        } finally {
+            dbFile.delete()
+        }
+    }
 }

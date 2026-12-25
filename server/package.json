@@ -4,20 +4,28 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/src/index.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "generate-vectors": "tsx scripts/generate-vectors.ts",
     "build": "tsc"
   },
   "dependencies": {
+    "@fastify/websocket": "^11.3.8",
     "@noble/ciphers": "^1.0.0",
     "@noble/curves": "^1.7.0",
     "@noble/hashes": "^1.6.1",
     "@scure/bip39": "^1.5.4",
-    "cborg": "^4.2.5"
+    "cborg": "^4.2.5",
+    "fastify": "^5.12.10",
+    "pg": "^8.23.1",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3",
     "vitest": "^2.1.5"

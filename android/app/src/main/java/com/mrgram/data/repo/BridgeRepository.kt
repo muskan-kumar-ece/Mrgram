@@ -48,8 +48,10 @@ class BridgeRepository @Inject constructor(
         batteryFloorPct: Int? = null,
         codedPhyEnabled: Boolean? = null,
         wifiDirectAuto: Boolean? = null,
+        serverUrl: String? = null,
     ) {
         val c = getConfig()
+        val cleanUrl = serverUrl?.trim()?.trimEnd('/')?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
         bridgeConfigDao.upsert(
             c.copy(
                 bridgeMode = mode?.name ?: c.bridgeMode,
@@ -58,7 +60,34 @@ class BridgeRepository @Inject constructor(
                 batteryFloorPct = batteryFloorPct?.coerceIn(10, 50) ?: c.batteryFloorPct,
                 codedPhyEnabled = codedPhyEnabled ?: c.codedPhyEnabled,
                 wifiDirectAuto = wifiDirectAuto ?: c.wifiDirectAuto,
+                serverUrl = cleanUrl ?: c.serverUrl,
             )
         )
+    }
+
+    suspend fun recordTransitRelayUsage(
+        byteCount: Int,
+        isMeteredCellular: Boolean,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ) {
+        val c = getConfig()
+        val today = nowSec / 86_400L
+        val baseBytes = if (c.quotaDayEpoch == today) c.cellularBytesToday else 0L
+        val addedBytes = if (isMeteredCellular) byteCount.coerceAtLeast(0).toLong() else 0L
+        bridgeConfigDao.upsert(
+            c.copy(
+                helpedDeliverCount = c.helpedDeliverCount + 1,
+                cellularBytesToday = baseBytes + addedBytes,
+                quotaDayEpoch = today,
+            )
+        )
+    }
+
+    suspend fun resetDailyQuotaIfNewDay(nowSec: Long = System.currentTimeMillis() / 1000L) {
+        val c = getConfig()
+        val today = nowSec / 86_400L
+        if (c.quotaDayEpoch != today && c.cellularBytesToday != 0L) {
+            bridgeConfigDao.upsert(c.copy(cellularBytesToday = 0L, quotaDayEpoch = today))
+        }
     }
 }

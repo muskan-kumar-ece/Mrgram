@@ -52,10 +52,18 @@ class ChatRepository @Inject constructor(
         messageDao.observeAllDirectDesc(),
         meshRepository.nearbyPeers,
         meshRepository.observeNeighborRoutes(),
-    ) { contacts, messagesDesc, peers, routes ->
+        combine(
+            meshRepository.cloudConnected,
+            meshRepository.onlineContactTokens,
+            meshRepository.observeGateways(),
+        ) { cloud, onlineTokens, gateways ->
+            Triple(cloud, onlineTokens, gateways)
+        },
+    ) { contacts, messagesDesc, peers, routes, (cloud, onlineTokens, gateways) ->
         val nowSec = System.currentTimeMillis() / 1000L
         val byChat = messagesDesc.groupBy { it.chatId }
         val hasDirectPeers = peers.isNotEmpty()
+        val hasActiveBridge = gateways.any { it.expiresAt > nowSec }
         val freshRoutesByTag = routes
             .filter { !it.destTag.startsWith("ack:") && (nowSec - it.lastSeenAt) <= 900L }
             .associateBy { it.destTag }
@@ -64,6 +72,9 @@ class ChatRepository @Inject constructor(
             val thread = byChat[contact.userId].orEmpty()
             val latest = thread.firstOrNull() // already DESC
             val unread = thread.count { it.unread }
+            val isContactOnline = cloud &&
+                !contact.serverRoutingToken.isNullOrBlank() &&
+                onlineTokens.contains(contact.serverRoutingToken.lowercase())
 
             val matchedRoute = runCatching {
                 val secret = HexUtils.fromHex(contact.sharedRendezvousSecret)
@@ -73,9 +84,12 @@ class ChatRepository @Inject constructor(
             }.getOrNull()
 
             val reachLabel = when {
+                isContactOnline -> "Online"
                 matchedRoute != null && matchedRoute.hopCount <= 1 -> "Direct BT"
                 matchedRoute != null -> "${matchedRoute.hopCount} BT hops"
+                hasActiveBridge && hasDirectPeers -> "Via Bridge"
                 hasDirectPeers -> "BT Mesh"
+                cloud -> "Cloud Standby"
                 else -> "DTN Queued"
             }
 
@@ -87,7 +101,7 @@ class ChatRepository @Inject constructor(
                 lastTimestampSec = latest?.timestamp,
                 unreadCount = unread,
                 reachabilityLabel = reachLabel,
-                isDirectlyReachable = hasDirectPeers || matchedRoute != null,
+                isDirectlyReachable = isContactOnline || hasDirectPeers || matchedRoute != null,
             )
         }.sortedByDescending { it.lastTimestampSec ?: 0L }
     }
@@ -169,7 +183,7 @@ class ChatRepository @Inject constructor(
             x25519Pub = HexUtils.toHex(payload.x25519Pub),
             sharedRendezvousSecret = HexUtils.toHex(sharedSecret),
             serverRoutingToken = HexUtils.toHex(
-                CryptoManager.blake3("mrgram-srv-token-v1:".toByteArray() + payload.ed25519Pub, 16)
+                CryptoManager.deriveServerRoutingToken(payload.ed25519Pub)
             ),
             verifiedViaQr = true,
             addedAt = nowEpochSec,

@@ -98,12 +98,21 @@ class S8ViewModel @Inject constructor(
     val routeSubtitle: StateFlow<String> = kotlinx.coroutines.flow.combine(
         meshRepository.nearbyPeers,
         _channelHopRadius,
-    ) { peers, hops ->
+        meshRepository.cloudConnected,
+        meshRepository.observeGateways(),
+    ) { peers, hops, cloud, gateways ->
+        val nowSec = System.currentTimeMillis() / 1000L
+        val bestGw = gateways.firstOrNull { it.expiresAt > nowSec }
         if (isChannelMode) {
             val hopText = if (hops == 1) "1 hop" else "$hops hops"
             if (peers.isNotEmpty()) "$hopText · ${peers.size} peers nearby" else "$hopText · Offline"
         } else {
-            if (peers.isNotEmpty()) "BT Mesh (${peers.size} nearby)" else "Queued Offline"
+            when {
+                cloud -> "Online WSS"
+                bestGw != null && peers.isNotEmpty() -> "Via Bridge ${bestGw.gwId} (${bestGw.hopCount}h)"
+                peers.isNotEmpty() -> "BT Mesh (${peers.size} nearby)"
+                else -> "Queued Offline"
+            }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "Queued Offline")
 

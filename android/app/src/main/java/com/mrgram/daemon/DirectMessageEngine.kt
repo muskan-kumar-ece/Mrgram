@@ -14,6 +14,7 @@ import com.mrgram.core.protocol.RouteHint
 import com.mrgram.daemon.ble.BleConstants
 import com.mrgram.data.local.dao.ContactDao
 import com.mrgram.data.local.dao.DtnOutboxDao
+import com.mrgram.data.local.dao.GatewayDao
 import com.mrgram.data.local.dao.IdentityDao
 import com.mrgram.data.local.dao.LocalChannelDao
 import com.mrgram.data.local.dao.MessageDao
@@ -22,6 +23,7 @@ import com.mrgram.data.local.dao.SeenPacketDao
 import com.mrgram.data.local.dao.SosFlareDao
 import com.mrgram.data.local.entities.ContactEntity
 import com.mrgram.data.local.entities.DtnOutboxEntity
+import com.mrgram.data.local.entities.GatewayEntity
 import com.mrgram.data.local.entities.MessageEntity
 import com.mrgram.data.local.entities.NeighborRouteEntity
 import com.mrgram.data.local.entities.SeenPacketEntity
@@ -73,16 +75,20 @@ sealed class IncomingPacketResult {
         val isNew: Boolean,
         val forward: ForwardDirective?,
     ) : IncomingPacketResult()
+    data class GatewayBeaconReceived(
+        val gateway: GatewayEntity,
+        val forward: ForwardDirective?,
+    ) : IncomingPacketResult()
     data class AckApplied(val msgId: String) : IncomingPacketResult()
     data class Forward(val directive: ForwardDirective) : IncomingPacketResult()
 }
 
 /**
- * Unified Step 2 + Step 3 packet engine handling:
+ * Unified Step 2 + Step 3 + Step 4 packet engine handling:
  * - 1-on-1 E2EE MSG & ACK with multi-hop forwarding (hopLimit=7) & symmetric neighbor_routes
  * - Serverless Crowd Channels (#topic) with HKDF topic sealing & Hashcash PowStamp verification
  * - Priority-0 SOS Flares (GPS + battery %, 60s per-sender cooldown, min_hops deduplication)
- * - Per-neighbor token-bucket RateLimiter & seen_packets loop elimination
+ * - Step 4 GW_BEACON gradient updates & Cloud Relay AT_SERVER status tracking
  */
 @Singleton
 class DirectMessageEngine @Inject constructor(
@@ -94,6 +100,7 @@ class DirectMessageEngine @Inject constructor(
     private val localChannelDao: LocalChannelDao? = null,
     private val sosFlareDao: SosFlareDao? = null,
     private val dtnOutboxDao: DtnOutboxDao? = null,
+    private val gatewayDao: GatewayDao? = null,
 ) {
     private val random = SecureRandom()
     val rateLimiter = RateLimiter()
@@ -377,6 +384,27 @@ class DirectMessageEngine @Inject constructor(
         messageDao.updateStatus(msgId, DeliveryStatus.RELAYED.name, updatedTrace)
     }
 
+    suspend fun markAtServer(
+        msgId: String,
+        note: String = "Uploaded to Cloud Relay",
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ) {
+        val existing = messageDao.getById(msgId) ?: return
+        val currentStage = DeliveryStatus.fromNameOrDefault(existing.status)
+        if (currentStage.stage >= DeliveryStatus.AT_SERVER.stage) return
+        val updatedTrace = appendTrace(existing.routeTrace, DeliveryStatus.AT_SERVER.name, nowSec, note)
+        messageDao.updateStatus(msgId, DeliveryStatus.AT_SERVER.name, updatedTrace)
+    }
+
+    suspend fun collectSubscribedDestTags(
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): List<String> = contactDao.getAllSnapshot().flatMap { contact ->
+        runCatching {
+            val secret = HexUtils.fromHex(contact.sharedRendezvousSecret)
+            RotatingTagGenerator.acceptableTags(secret, nowSec)
+        }.getOrDefault(emptySet())
+    }.distinct()
+
     suspend fun handleIncomingFrame(
         rawBytes: ByteArray,
         fromPeerLabel: String,
@@ -404,8 +432,8 @@ class DirectMessageEngine @Inject constructor(
             return IncomingPacketResult.Dropped
         }
 
-        // Enforce per-neighbor token-bucket rate limiter (Priority 0 SOS bypasses normal bucket)
-        if (!rateLimiter.allowNeighborPacket(fromPeerAddress, pkt.priority, nowMs)) {
+        // Enforce per-neighbor BLE token-bucket rate limiter (Priority 0 SOS & authenticated Cloud Relay bypass BLE cap)
+        if (fromPeerAddress != CLOUD_PEER_ADDRESS && !rateLimiter.allowNeighborPacket(fromPeerAddress, pkt.priority, nowMs)) {
             return IncomingPacketResult.Dropped
         }
 
@@ -421,37 +449,44 @@ class DirectMessageEngine @Inject constructor(
 
         seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
 
-        // Record reverse path for ACKs ("ack:<msgId>") on MSG, and forward dest_tag route on ACK
-        when (pkt.type) {
-            PacketType.MSG -> {
-                val msgReverseKey = "ack:${HexUtils.toHex(pkt.msgId)}"
-                neighborRouteDao?.upsert(
-                    NeighborRouteEntity(
-                        destTag = msgReverseKey,
-                        nextHopPeerId = fromPeerAddress,
-                        hopCount = pkt.hopCount + 1,
-                        rssi = rssi ?: DEFAULT_RSSI,
-                        lastSeenAt = nowSec,
+        // Record BLE reverse paths ("ack:<msgId>") on MSG, and forward dest_tag route on ACK
+        if (fromPeerAddress != CLOUD_PEER_ADDRESS) {
+            when (pkt.type) {
+                PacketType.MSG -> {
+                    val msgReverseKey = "ack:${HexUtils.toHex(pkt.msgId)}"
+                    neighborRouteDao?.upsert(
+                        NeighborRouteEntity(
+                            destTag = msgReverseKey,
+                            nextHopPeerId = fromPeerAddress,
+                            hopCount = pkt.hopCount + 1,
+                            rssi = rssi ?: DEFAULT_RSSI,
+                            lastSeenAt = nowSec,
+                        )
                     )
-                )
+                }
+                PacketType.ACK -> {
+                    learnSymmetricRoute(pkt.destTag, fromPeerAddress, pkt.hopCount, rssi ?: DEFAULT_RSSI, nowSec)
+                }
+                else -> Unit
             }
-            PacketType.ACK -> {
-                learnSymmetricRoute(pkt.destTag, fromPeerAddress, pkt.hopCount, rssi ?: DEFAULT_RSSI, nowSec)
-            }
-            else -> Unit
         }
 
         return when (pkt.type) {
+            PacketType.GW_BEACON -> {
+                if (fromPeerAddress == CLOUD_PEER_ADDRESS) IncomingPacketResult.Dropped
+                else handleIncomingGwBeacon(pkt, fromPeerAddress, nowSec)
+            }
             PacketType.SOS_FLARE -> handleIncomingSosFlare(pkt, fromPeerAddress, nowSec, nowMs)
             PacketType.MSG -> handleIncomingMsgOrChannel(pkt, fromPeerLabel, fromPeerAddress, rssi, nowSec)
             PacketType.ACK -> handleIncomingAck(pkt, fromPeerLabel, fromPeerAddress, nowSec)
-            else -> IncomingPacketResult.Dropped // GW_BEACON, REACH_LEASE, BLOOM, FILE arrive in Steps 4-7
+            else -> IncomingPacketResult.Dropped // REACH_LEASE, BLOOM, FILE arrive in Steps 5-7
         }
     }
 
     suspend fun pruneOldData(nowSec: Long = System.currentTimeMillis() / 1000L) {
         seenPacketDao.pruneOlderThan(nowSec - BleConstants.SEEN_RETENTION_SEC)
         neighborRouteDao?.pruneOlderThan(nowSec - ROUTE_RETENTION_SEC)
+        gatewayDao?.pruneExpired(nowSec)
         sosFlareDao?.pruneExpired(nowSec)
         rateLimiter.pruneStale(nowSec * 1000L)
     }
@@ -735,6 +770,64 @@ class DirectMessageEngine @Inject constructor(
         )
     }
 
+    private suspend fun handleIncomingGwBeacon(
+        pkt: MrGramPacket,
+        fromPeerAddress: String,
+        nowSec: Long,
+    ): IncomingPacketResult {
+        val beacon = runCatching { CborCodec.decodeGwBeacon(pkt.payloadCiphertext) }.getOrNull()
+            ?: return IncomingPacketResult.Dropped
+        val cleanGwId = com.mrgram.core.protocol.InputSanitizer.sanitizeLabel(beacon.gwId, 48)
+        if (cleanGwId.isEmpty() || beacon.ttlSec !in 1..600 || beacon.maxHops !in 1..7) {
+            return IncomingPacketResult.Dropped
+        }
+        if (beacon.hopCount < 0 || beacon.hopCount >= beacon.maxHops) {
+            return IncomingPacketResult.Dropped
+        }
+
+        val newHopCount = beacon.hopCount + 1
+        val ttlCapped = minOf(beacon.ttlSec, 300)
+        val existing = gatewayDao?.getById(cleanGwId)
+        val shouldUpdate = existing == null ||
+            existing.expiresAt <= nowSec ||
+            newHopCount <= existing.hopCount ||
+            existing.nextHopPeerId == fromPeerAddress
+
+        val entity = GatewayEntity(
+            gwId = cleanGwId,
+            nextHopPeerId = fromPeerAddress,
+            hopCount = newHopCount,
+            acceptsFiles = beacon.acceptsFiles,
+            congestionScore = beacon.congestionScore.coerceIn(0, 100),
+            expiresAt = nowSec + ttlCapped,
+        )
+        if (shouldUpdate) {
+            gatewayDao?.upsert(entity)
+        }
+
+        val forward = if (newHopCount < beacon.maxHops && pkt.hopLimit > 0 && shouldUpdate) {
+            val forwardedBeacon = beacon.copy(gwId = cleanGwId, hopCount = newHopCount)
+            val forwardedPkt = pkt.copy(
+                hopCount = pkt.hopCount + 1,
+                hopLimit = pkt.hopLimit - 1,
+                payloadCiphertext = CborCodec.encodeGwBeacon(forwardedBeacon),
+            )
+            ForwardDirective(
+                packet = forwardedPkt,
+                wireBytes = CborCodec.encodePacket(forwardedPkt),
+                excludePeerAddress = fromPeerAddress,
+                forceFlood = true,
+            )
+        } else {
+            null
+        }
+
+        return IncomingPacketResult.GatewayBeaconReceived(
+            gateway = entity,
+            forward = forward,
+        )
+    }
+
     private fun buildForwardDirective(
         pkt: MrGramPacket,
         excludePeerAddress: String,
@@ -841,6 +934,7 @@ class DirectMessageEngine @Inject constructor(
     private fun randomBytes(size: Int): ByteArray = ByteArray(size).also { random.nextBytes(it) }
 
     companion object {
+        const val CLOUD_PEER_ADDRESS = "CLOUD_RELAY"
         const val MAX_TEXT_BYTES = 16 * 1024
         const val DIRECT_MSG_HOP_LIMIT = 7
         const val MAX_CHANNEL_HOPS = 4

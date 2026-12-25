@@ -123,6 +123,29 @@ object CryptoManager {
         return hkdfSha256(ecdhSecret, RENDEZVOUS_SALT, info, 32)
     }
 
+    private val SRV_TOKEN_PREFIX = "mrgram-srv-token-v1:".toByteArray(Charsets.UTF_8)
+
+    fun deriveServerRoutingToken(ed25519Pub: ByteArray): ByteArray {
+        require(ed25519Pub.size == 32) { "ed25519Pub must be 32 bytes" }
+        return blake3(SRV_TOKEN_PREFIX + ed25519Pub, 16)
+    }
+
+    fun buildWsAuthPayload(
+        nonceHex: String,
+        serverRoutingTokenHex: String,
+        gwId: String = "",
+    ): ByteArray =
+        "mrgram-ws-auth-v1:$nonceHex:$serverRoutingTokenHex:$gwId".toByteArray(Charsets.UTF_8)
+
+    fun buildDirectoryRegisterPayload(
+        serverRoutingTokenHex: String,
+        handle: String,
+        x25519PubHex: String,
+    ): ByteArray {
+        val normalized = handle.trim().trimStart('@').lowercase()
+        return "mrgram-dir-v1:$serverRoutingTokenHex:$normalized:$x25519PubHex".toByteArray(Charsets.UTF_8)
+    }
+
     fun signEd25519(privKeySeed: ByteArray, message: ByteArray): ByteArray {
         val signer = Ed25519Signer()
         signer.init(true, Ed25519PrivateKeyParameters(privKeySeed, 0))

@@ -2,10 +2,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  buildDirectoryRegisterPayload,
+  buildWsAuthPayload,
   bytesToHex,
   deriveChannelTag,
   deriveDestTag,
   deriveIdentityFromMnemonic,
+  deriveServerRoutingToken,
   deriveSharedRendezvousSecret,
   hexToBytes,
   openXChaCha20,
@@ -13,6 +16,7 @@ import {
   verifyEd25519,
 } from '../src/protocol/crypto.js';
 import {
+  decodeGwBeacon,
   decodeMrGramPacket,
   encodeGwBeacon,
   encodeMrGramPacket,
@@ -28,6 +32,7 @@ const vectorsDir = resolve(process.cwd(), '../test-vectors');
 const e2ee = JSON.parse(readFileSync(resolve(vectorsDir, 'e2ee_vectors.json'), 'utf8'));
 const tags = JSON.parse(readFileSync(resolve(vectorsDir, 'tag_rotation_vectors.json'), 'utf8'));
 const cbor = JSON.parse(readFileSync(resolve(vectorsDir, 'cbor_packets.json'), 'utf8'));
+const srvAuth = JSON.parse(readFileSync(resolve(vectorsDir, 'server_auth_vectors.json'), 'utf8'));
 
 describe('MrGram v1 shared test vectors (TypeScript)', () => {
   it('derives deterministic Alice & Bob identities from BIP-39 mnemonics', () => {
@@ -114,19 +119,25 @@ describe('MrGram v1 shared test vectors (TypeScript)', () => {
 
   it('matches canonical CBOR packet bytes and round-trips cleanly', () => {
     const g = cbor.gw_beacon_payload;
-    expect(
-      bytesToHex(
-        encodeGwBeacon({
-          gw_id: g.gw_id,
-          seq: g.seq,
-          hop_count: g.hop_count,
-          max_hops: g.max_hops,
-          accepts_files: g.accepts_files,
-          congestion_score: g.congestion_score,
-          ttl_sec: g.ttl_sec,
-        }),
-      ),
-    ).toBe(g.cbor_hex);
+    const beaconEncoded = encodeGwBeacon({
+      gw_id: g.gw_id,
+      seq: g.seq,
+      hop_count: g.hop_count,
+      max_hops: g.max_hops,
+      accepts_files: g.accepts_files,
+      congestion_score: g.congestion_score,
+      ttl_sec: g.ttl_sec,
+    });
+    expect(bytesToHex(beaconEncoded)).toBe(g.cbor_hex);
+    expect(decodeGwBeacon(beaconEncoded)).toEqual({
+      gw_id: g.gw_id,
+      seq: g.seq,
+      hop_count: g.hop_count,
+      max_hops: g.max_hops,
+      accepts_files: g.accepts_files,
+      congestion_score: g.congestion_score,
+      ttl_sec: g.ttl_sec,
+    });
 
     const l = cbor.reach_lease_payload;
     const leaseUnsigned = {
@@ -162,6 +173,27 @@ describe('MrGram v1 shared test vectors (TypeScript)', () => {
       const decoded = decodeMrGramPacket(encoded);
       expect(bytesToHex(encodeMrGramPacket(decoded)), item.name).toBe(item.cbor_hex);
     }
+  });
+
+  it('matches server routing token, WS auth, and directory registration signatures', () => {
+    const a = deriveIdentityFromMnemonic(e2ee.identities.alice.mnemonic);
+    const b = deriveIdentityFromMnemonic(e2ee.identities.bob.mnemonic);
+    const aTok = bytesToHex(deriveServerRoutingToken(a.ed25519Pub));
+    const bTok = bytesToHex(deriveServerRoutingToken(b.ed25519Pub));
+    expect(aTok).toBe(srvAuth.alice_server_routing_token_hex);
+    expect(bTok).toBe(srvAuth.bob_server_routing_token_hex);
+
+    const wsPayload = buildWsAuthPayload(srvAuth.ws_auth.nonce_hex, aTok, srvAuth.ws_auth.gw_id);
+    expect(Buffer.from(wsPayload).toString('utf8')).toBe(srvAuth.ws_auth.payload_utf8);
+    expect(verifyEd25519(a.ed25519Pub, wsPayload, hexToBytes(srvAuth.ws_auth.sig_hex))).toBe(true);
+
+    const dirPayload = buildDirectoryRegisterPayload(
+      aTok,
+      srvAuth.directory_register.handle_input,
+      bytesToHex(a.x25519Pub),
+    );
+    expect(Buffer.from(dirPayload).toString('utf8')).toBe(srvAuth.directory_register.payload_utf8);
+    expect(verifyEd25519(a.ed25519Pub, dirPayload, hexToBytes(srvAuth.directory_register.sig_hex))).toBe(true);
   });
 
   it('rejects all-zero low-order X25519 peer public key (RFC 7748 §6.1)', () => {

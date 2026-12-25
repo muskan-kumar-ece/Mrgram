@@ -149,7 +149,14 @@ data class BridgeConfigEntity(
     @ColumnInfo(name = "tag_window_sec") val tagWindowSec: Long = 3600L,
     @ColumnInfo(name = "onboarding_done") val onboardingDone: Boolean = false,
     @ColumnInfo(name = "helped_deliver_count") val helpedDeliverCount: Int = 0,
-)
+    @ColumnInfo(name = "cellular_bytes_today") val cellularBytesToday: Long = 0L,
+    @ColumnInfo(name = "quota_day_epoch") val quotaDayEpoch: Long = 0L,
+    @ColumnInfo(name = "server_url") val serverUrl: String = DEFAULT_SERVER_URL,
+) {
+    companion object {
+        const val DEFAULT_SERVER_URL = "http://10.0.2.2:3000"
+    }
+}
 
 @Entity(
     tableName = "sos_flares",

@@ -1,0 +1,17 @@
+{
+  "description": "MrGram v1 deterministic server_routing_token, WSS auth, and directory signature vectors",
+  "alice_server_routing_token_hex": "f0e29eb1fb7f65018670bcbdc2a6b248",
+  "bob_server_routing_token_hex": "e87aec007977680b096cf4998d5f8abb",
+  "ws_auth": {
+    "nonce_hex": "0123456789abcdef0123456789abcdef",
+    "gw_id": "gw-a1b2c3d4e5f6",
+    "payload_utf8": "mrgram-ws-auth-v1:0123456789abcdef0123456789abcdef:f0e29eb1fb7f65018670bcbdc2a6b248:gw-a1b2c3d4e5f6",
+    "sig_hex": "f00da327526456caf4e8028d0af85238d71bc367086deb73bb75417ecd4e8ca787d8d47d62b089f2b652b46ef6dd53b59195d3e9fe36eafa58cf22c116d21d04"
+  },
+  "directory_register": {
+    "handle_input": "@Alice_Trek",
+    "normalized_handle": "alice_trek",
+    "payload_utf8": "mrgram-dir-v1:f0e29eb1fb7f65018670bcbdc2a6b248:alice_trek:cc99055a12b3fa3f8fe523c94dc1b2c47dcd8c53829ebe21aa00771d7055f17e",
+    "sig_hex": "e05c1875f1a550d68d135da98d3ac9ab08b7cc1bd23234f9824e5cda4ca53745afa1e15161c692b4996a43800f9212ac301a7273bfcc3c5ad03b98092744b10f"
+  }
+}

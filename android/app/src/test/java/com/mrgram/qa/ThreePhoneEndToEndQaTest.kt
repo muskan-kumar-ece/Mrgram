@@ -179,6 +179,7 @@ class ThreePhoneEndToEndQaTest {
                                 OutboundRouterLoop.fromPacket(rx.directive.packet, rx.directive.wireBytes, rx.directive.excludePeerAddress, rx.directive.forceFlood, isRelayForward = true)
                             )
                         }
+                        is IncomingPacketResult.GatewayBeaconReceived -> Unit
                         is IncomingPacketResult.AckApplied, IncomingPacketResult.Dropped -> Unit
                     }
                 }

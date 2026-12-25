@@ -145,6 +145,37 @@ class CryptoVectorsTest {
     }
 
     @Test
+    fun `matches server routing token, WS auth, and directory signatures`() {
+        val srvAuth = loadJson("server_auth_vectors.json")
+        val ids = loadJson("e2ee_vectors.json").getJSONObject("identities")
+        val alice = CryptoManager.deriveIdentityFromMnemonic(ids.getJSONObject("alice").getString("mnemonic"))
+        val bob = CryptoManager.deriveIdentityFromMnemonic(ids.getJSONObject("bob").getString("mnemonic"))
+
+        val aTok = HexUtils.toHex(CryptoManager.deriveServerRoutingToken(alice.ed25519Pub))
+        val bTok = HexUtils.toHex(CryptoManager.deriveServerRoutingToken(bob.ed25519Pub))
+        assertEquals(srvAuth.getString("alice_server_routing_token_hex"), aTok)
+        assertEquals(srvAuth.getString("bob_server_routing_token_hex"), bTok)
+
+        val wsAuth = srvAuth.getJSONObject("ws_auth")
+        val wsPayload = CryptoManager.buildWsAuthPayload(wsAuth.getString("nonce_hex"), aTok, wsAuth.getString("gw_id"))
+        assertEquals(wsAuth.getString("payload_utf8"), String(wsPayload, Charsets.UTF_8))
+        val wsSig = CryptoManager.signEd25519(alice.ed25519Priv, wsPayload)
+        assertEquals(wsAuth.getString("sig_hex"), HexUtils.toHex(wsSig))
+        assertTrue(CryptoManager.verifyEd25519(alice.ed25519Pub, wsPayload, wsSig))
+
+        val dirReg = srvAuth.getJSONObject("directory_register")
+        val dirPayload = CryptoManager.buildDirectoryRegisterPayload(
+            aTok,
+            dirReg.getString("handle_input"),
+            HexUtils.toHex(alice.x25519Pub),
+        )
+        assertEquals(dirReg.getString("payload_utf8"), String(dirPayload, Charsets.UTF_8))
+        val dirSig = CryptoManager.signEd25519(alice.ed25519Priv, dirPayload)
+        assertEquals(dirReg.getString("sig_hex"), HexUtils.toHex(dirSig))
+        assertTrue(CryptoManager.verifyEd25519(alice.ed25519Pub, dirPayload, dirSig))
+    }
+
+    @Test
     fun `rejects all-zero low-order X25519 peer public key`() {
         val ids = loadJson("e2ee_vectors.json").getJSONObject("identities")
         val alice = CryptoManager.deriveIdentityFromMnemonic(ids.getJSONObject("alice").getString("mnemonic"))

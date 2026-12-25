@@ -131,8 +131,11 @@ class Step1ViewModelsTest {
 
         val engine = com.mrgram.daemon.DirectMessageEngine(db.identityDao(), db.contactDao(), db.messageDao(), db.seenPacketDao())
         val meshRepo = MeshRepository(db.neighborRouteDao(), db.gatewayDao(), db.dtnOutboxDao())
+        val bridgeRepo = BridgeRepository(db.bridgeConfigDao())
+        val cloudClient = com.mrgram.daemon.cloud.CloudRelayClient(idRepo)
+        val dirRepo = com.mrgram.data.repo.DirectoryRepository(cloudClient, bridgeRepo, idRepo, db.contactDao())
         val chatRepo = ChatRepository(db.contactDao(), db.messageDao(), idRepo, engine, FakeDaemon(), meshRepo)
-        val vm = S9ViewModel(idRepo, chatRepo, FakePermissionChecker())
+        val vm = S9ViewModel(idRepo, chatRepo, FakePermissionChecker(), dirRepo)
 
         assertNull(vm.state.value.myQrUri)
         assertNotNull(vm.state.value.myQrError)
@@ -144,10 +147,18 @@ class Step1ViewModelsTest {
         val created = idRepo.createIdentity("Aarav")
         assertFalse(created.backupConfirmed)
 
+        val bridgeRepo = BridgeRepository(db.bridgeConfigDao())
+        val dirRepo = com.mrgram.data.repo.DirectoryRepository(
+            com.mrgram.daemon.cloud.CloudRelayClient(idRepo),
+            bridgeRepo,
+            idRepo,
+            db.contactDao(),
+        )
         val vm = S7ViewModel(
             identityRepository = idRepo,
-            bridgeRepository = BridgeRepository(db.bridgeConfigDao()),
+            bridgeRepository = bridgeRepo,
             meshRepository = MeshRepository(db.neighborRouteDao(), db.gatewayDao(), db.dtnOutboxDao()),
+            directoryRepository = dirRepo,
         )
         vm.revealBackupPhrase()
         assertNotNull(vm.backupMnemonic.value)

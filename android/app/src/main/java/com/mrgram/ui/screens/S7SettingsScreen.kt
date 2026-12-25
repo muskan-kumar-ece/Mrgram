@@ -45,6 +45,7 @@ import androidx.lifecycle.viewModelScope
 import com.mrgram.data.local.entities.BridgeConfigEntity
 import com.mrgram.data.local.entities.IdentityEntity
 import com.mrgram.data.repo.BridgeRepository
+import com.mrgram.data.repo.DirectoryRepository
 import com.mrgram.data.repo.IdentityRepository
 import com.mrgram.data.repo.MeshRepository
 import com.mrgram.ui.theme.MrGramTheme
@@ -62,6 +63,7 @@ class S7ViewModel @Inject constructor(
     private val identityRepository: IdentityRepository,
     private val bridgeRepository: BridgeRepository,
     private val meshRepository: MeshRepository,
+    private val directoryRepository: DirectoryRepository,
 ) : ViewModel() {
     val identity: StateFlow<IdentityEntity?> = identityRepository.observeIdentity()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -69,8 +71,13 @@ class S7ViewModel @Inject constructor(
     val config: StateFlow<BridgeConfigEntity> = bridgeRepository.observeConfig()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BridgeConfigEntity())
 
+    val cloudConnected: StateFlow<Boolean> = meshRepository.cloudConnected
+
     private val _backupMnemonic = MutableStateFlow<String?>(null)
     val backupMnemonic: StateFlow<String?> = _backupMnemonic.asStateFlow()
+
+    private val _directoryNotice = MutableStateFlow<String?>(null)
+    val directoryNotice: StateFlow<String?> = _directoryNotice.asStateFlow()
 
     fun revealBackupPhrase() {
         viewModelScope.launch {
@@ -97,6 +104,23 @@ class S7ViewModel @Inject constructor(
         viewModelScope.launch { bridgeRepository.updateBridgeSettings(wifiDirectAuto = enabled) }
     }
 
+    fun updateServerUrl(url: String) {
+        viewModelScope.launch { bridgeRepository.updateBridgeSettings(serverUrl = url) }
+    }
+
+    fun registerHandleOnline(handle: String) {
+        viewModelScope.launch {
+            _directoryNotice.value = "Registering @$handle…"
+            directoryRepository.registerMyHandle(handle)
+                .onSuccess { profile ->
+                    _directoryNotice.value = "Registered @${profile.handle} on Cloud Relay"
+                }
+                .onFailure { err ->
+                    _directoryNotice.value = err.message ?: "Handle registration failed"
+                }
+        }
+    }
+
     fun clearDtnCache() {
         viewModelScope.launch { meshRepository.clearDtnCache() }
     }
@@ -110,7 +134,9 @@ fun S7SettingsScreen(
 ) {
     val identity by viewModel.identity.collectAsState()
     val config by viewModel.config.collectAsState()
+    val cloudOn by viewModel.cloudConnected.collectAsState()
     val mnemonic by viewModel.backupMnemonic.collectAsState()
+    val dirNotice by viewModel.directoryNotice.collectAsState()
     val ext = MrGramTheme.colors
     val context = LocalContext.current
     val codedPhySupported = remember(context) {
@@ -120,6 +146,8 @@ fun S7SettingsScreen(
         }.getOrDefault(false)
     }
     var clearedNotice by remember { mutableStateOf(false) }
+    var serverUrlDraft by remember(config.serverUrl) { mutableStateOf(config.serverUrl) }
+    var handleDraft by remember(identity?.handle) { mutableStateOf(identity?.handle.orEmpty()) }
 
     Column(
         modifier = Modifier
@@ -163,6 +191,59 @@ fun S7SettingsScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
+            }
+        }
+
+        // Cloud Relay & Handle Directory (Step 4)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = ext.card),
+            border = BorderStroke(1.dp, ext.cardBorder),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Cloud Relay Server", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Surface(color = if (cloudOn) ext.successSoft else ext.warningSoft, shape = RoundedCornerShape(999.dp)) {
+                        Text(
+                            if (cloudOn) "WSS Connected" else "Offline",
+                            color = if (cloudOn) ext.success else ext.warning,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                androidx.compose.material3.OutlinedTextField(
+                    value = serverUrlDraft,
+                    onValueChange = { serverUrlDraft = it },
+                    label = { Text("Relay URL (LAN IP or HTTPS)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(
+                    onClick = { viewModel.updateServerUrl(serverUrlDraft) },
+                    enabled = serverUrlDraft.trim() != config.serverUrl,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Save Relay URL")
+                }
+                androidx.compose.material3.OutlinedTextField(
+                    value = handleDraft,
+                    onValueChange = { handleDraft = it },
+                    label = { Text("Public @handle (optional)") },
+                    placeholder = { Text("alice_trek") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(
+                    onClick = { viewModel.registerHandleOnline(handleDraft) },
+                    enabled = handleDraft.trim().isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Register @handle on Relay Directory")
+                }
+                dirNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = ext.muted) }
             }
         }
 

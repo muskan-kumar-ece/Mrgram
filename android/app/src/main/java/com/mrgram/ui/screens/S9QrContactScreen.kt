@@ -84,6 +84,7 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.mrgram.data.repo.ChatRepository
+import com.mrgram.data.repo.DirectoryRepository
 import com.mrgram.data.repo.IdentityRepository
 import com.mrgram.data.repo.QrPairResult
 import com.mrgram.ui.navigation.PermissionChecker
@@ -106,6 +107,8 @@ data class S9UiState(
     val myName: String = "",
     val pairError: String? = null,
     val isPairing: Boolean = false,
+    val onlineSearchError: String? = null,
+    val isSearchingOnline: Boolean = false,
 )
 
 @HiltViewModel
@@ -113,6 +116,7 @@ class S9ViewModel @Inject constructor(
     private val identityRepository: IdentityRepository,
     private val chatRepository: ChatRepository,
     val permissionChecker: PermissionChecker,
+    private val directoryRepository: DirectoryRepository,
 ) : ViewModel() {
     private val _state = MutableStateFlow(S9UiState())
     val state: StateFlow<S9UiState> = _state.asStateFlow()
@@ -165,8 +169,28 @@ class S9ViewModel @Inject constructor(
         }
     }
 
+    fun findOnlineByHandle(handle: String, onPaired: (String) -> Unit) {
+        if (_state.value.isSearchingOnline) return
+        viewModelScope.launch {
+            _state.update { it.copy(isSearchingOnline = true, onlineSearchError = null) }
+            directoryRepository.lookupAndAddContact(handle)
+                .onSuccess { contact ->
+                    _state.update { it.copy(isSearchingOnline = false, onlineSearchError = null) }
+                    onPaired(contact.userId)
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isSearchingOnline = false,
+                            onlineSearchError = err.message ?: "Unable to find @$handle",
+                        )
+                    }
+                }
+        }
+    }
+
     fun clearError() {
-        _state.update { it.copy(pairError = null) }
+        _state.update { it.copy(pairError = null, onlineSearchError = null) }
     }
 }
 
@@ -225,20 +249,58 @@ fun S9QrContactScreen(
                     onRetry = viewModel::loadMyQr,
                 )
 
-                2 -> Column(
-                    modifier = Modifier.fillMaxSize().padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text("Online Handle Directory", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Surface(color = ext.warningSoft, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            "Online Directory Lookup is wired to the Cloud Relay Server in Step 4 / Step 8. Use Scan QR or My QR to pair instantly with zero internet.",
-                            color = ext.warning,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(14.dp),
-                        )
-                    }
-                }
+                2 -> OnlineDirectoryTab(
+                    isSearching = state.isSearchingOnline,
+                    searchError = state.onlineSearchError,
+                    onSearch = { handle -> viewModel.findOnlineByHandle(handle, onPaired) },
+                    onClearError = viewModel::clearError,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnlineDirectoryTab(
+    isSearching: Boolean,
+    searchError: String?,
+    onSearch: (String) -> Unit,
+    onClearError: () -> Unit,
+) {
+    val ext = MrGramTheme.colors
+    var handleInput by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Online Handle Directory", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "Look up a contact's @handle on your Cloud Relay Server to cache their Ed25519/X25519 keys for both online and offline chats.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ext.muted,
+        )
+        OutlinedTextField(
+            value = handleInput,
+            onValueChange = {
+                handleInput = it
+                onClearError()
+            },
+            label = { Text("@handle") },
+            placeholder = { Text("alice_camp") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            onClick = { onSearch(handleInput) },
+            enabled = handleInput.trim().isNotEmpty() && !isSearching,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (isSearching) "Looking up…" else "Lookup & Add E2EE Contact")
+        }
+        searchError?.let { err ->
+            Surface(color = ext.dangerSoft, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(err, color = ext.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
             }
         }
     }

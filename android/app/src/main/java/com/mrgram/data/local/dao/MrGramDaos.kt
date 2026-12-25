@@ -103,11 +103,20 @@ interface GatewayDao {
     @Query("SELECT * FROM gateway_table ORDER BY hop_count ASC, congestion_score ASC")
     fun observeAll(): Flow<List<GatewayEntity>>
 
+    @Query("SELECT * FROM gateway_table WHERE expires_at > :nowSec ORDER BY hop_count ASC, congestion_score ASC LIMIT 1")
+    suspend fun getBestGateway(nowSec: Long): GatewayEntity?
+
+    @Query("SELECT * FROM gateway_table WHERE gw_id = :gwId LIMIT 1")
+    suspend fun getById(gwId: String): GatewayEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(gateway: GatewayEntity)
 
     @Query("DELETE FROM gateway_table WHERE expires_at < :nowSec")
     suspend fun pruneExpired(nowSec: Long)
+
+    @Query("DELETE FROM gateway_table")
+    suspend fun clearAll()
 }
 
 @Dao

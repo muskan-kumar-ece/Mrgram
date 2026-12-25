@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mrgram
+      POSTGRES_PASSWORD: mrgram_dev_password
+      POSTGRES_DB: mrgram
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./src/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"

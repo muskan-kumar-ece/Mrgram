@@ -14,8 +14,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -29,27 +33,73 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.mrgram.core.protocol.BridgeMode
+import com.mrgram.daemon.BridgePauseReason
 import com.mrgram.daemon.ble.NearbyPeer
+import com.mrgram.data.local.entities.BridgeConfigEntity
+import com.mrgram.data.local.entities.GatewayEntity
+import com.mrgram.data.repo.BridgeRepository
 import com.mrgram.data.repo.MeshRepository
 import com.mrgram.ui.theme.MrGramTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @HiltViewModel
 class S6ViewModel @Inject constructor(
     meshRepository: MeshRepository,
+    private val bridgeRepository: BridgeRepository,
 ) : ViewModel() {
     val nearbyPeers: StateFlow<List<NearbyPeer>> = meshRepository.nearbyPeers
     val meshRunning: StateFlow<Boolean> = meshRepository.meshRunning
     val bluetoothEnabled: StateFlow<Boolean> = meshRepository.bluetoothEnabled
+    val cloudConnected: StateFlow<Boolean> = meshRepository.cloudConnected
+    val isMeteredCellular: StateFlow<Boolean> = meshRepository.isMeteredCellular
+    val bridgePauseReason: StateFlow<BridgePauseReason> = meshRepository.bridgePauseReason
+    val batteryPct: StateFlow<Int> = meshRepository.batteryPct
+
+    val gateways: StateFlow<List<GatewayEntity>> = meshRepository.observeGateways()
+        .map { list ->
+            val nowSec = System.currentTimeMillis() / 1000L
+            list.filter { it.expiresAt > nowSec }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val dtnCount: StateFlow<Int> = meshRepository.observeDtnCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val bridgeConfig: StateFlow<BridgeConfigEntity> = bridgeRepository.observeConfig()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BridgeConfigEntity())
+
+    fun setBridgeMode(mode: BridgeMode) {
+        viewModelScope.launch { bridgeRepository.updateBridgeSettings(mode = mode) }
+    }
+
+    fun setDailyCapMb(mb: Int) {
+        val stepped = ((mb + 2) / 5 * 5).coerceIn(10, 200)
+        viewModelScope.launch { bridgeRepository.updateBridgeSettings(dailyCapMb = stepped) }
+    }
+
+    fun setUnlimitedOnWifi(unlimited: Boolean) {
+        viewModelScope.launch { bridgeRepository.updateBridgeSettings(unlimitedOnWifi = unlimited) }
+    }
+
+    fun setBatteryFloor(pct: Int) {
+        val stepped = ((pct + 2) / 5 * 5).coerceIn(10, 50)
+        viewModelScope.launch { bridgeRepository.updateBridgeSettings(batteryFloorPct = stepped) }
+    }
 }
 
 /**
- * Step 2 Mesh Radar showing live BLE peers discovered by MeshDaemonService (no direct radio calls in UI).
- * Bridge sliders arrive in Step 4; DTN carrier stats arrive in Step 6.
+ * S6: Mesh Radar & Volunteer Bridge Dashboard (no direct radio/WS calls in UI).
  */
 @Composable
 fun S6RadarBridgeScreen(
@@ -58,8 +108,21 @@ fun S6RadarBridgeScreen(
     val peers by viewModel.nearbyPeers.collectAsState()
     val running by viewModel.meshRunning.collectAsState()
     val btOn by viewModel.bluetoothEnabled.collectAsState()
+    val cloudOn by viewModel.cloudConnected.collectAsState()
+    val meteredCell by viewModel.isMeteredCellular.collectAsState()
+    val pauseReason by viewModel.bridgePauseReason.collectAsState()
+    val batteryPct by viewModel.batteryPct.collectAsState()
+    val gateways by viewModel.gateways.collectAsState()
+    val dtnCount by viewModel.dtnCount.collectAsState()
+    val config by viewModel.bridgeConfig.collectAsState()
     val ext = MrGramTheme.colors
     val primary = MaterialTheme.colorScheme.primary
+
+    val mode = BridgeMode.fromNameOrDefault(config.bridgeMode)
+    val usedMb = config.cellularBytesToday / (1024f * 1024f)
+    val capMb = config.dailyCapMb.toFloat().coerceAtLeast(1f)
+    val usageFraction = (usedMb / capMb).coerceIn(0f, 1f)
+    val bestGw = gateways.firstOrNull()
 
     Column(
         modifier = Modifier
@@ -70,6 +133,7 @@ fun S6RadarBridgeScreen(
     ) {
         Text("Mesh Radar & Bridge", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
 
+        // 1. Live Radar Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = ext.card),
@@ -85,7 +149,8 @@ fun S6RadarBridgeScreen(
                     Text("Live BLE Radar", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     val (label, bg, fg) = when {
                         !btOn -> Triple("Bluetooth Off", ext.dangerSoft, ext.danger)
-                        running -> Triple("Active · ${peers.size} peers", ext.successSoft, ext.success)
+                        cloudOn -> Triple("Cloud + ${peers.size} peers", ext.successSoft, ext.success)
+                        running -> Triple("Mesh · ${peers.size} peers", ext.successSoft, ext.success)
                         else -> Triple("Starting…", ext.warningSoft, ext.warning)
                     }
                     Surface(color = bg, shape = RoundedCornerShape(999.dp)) {
@@ -93,7 +158,7 @@ fun S6RadarBridgeScreen(
                     }
                 }
 
-                Canvas(modifier = Modifier.fillMaxWidth().height(180.dp)) {
+                Canvas(modifier = Modifier.fillMaxWidth().height(170.dp)) {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val maxR = minOf(size.width, size.height) * 0.44f
                     listOf(0.35f, 0.68f, 1.0f).forEach { factor ->
@@ -104,10 +169,8 @@ fun S6RadarBridgeScreen(
                             style = Stroke(width = 2f),
                         )
                     }
-                    // Self node
                     drawCircle(color = primary, radius = 12f, center = center)
 
-                    // Nearby peers plotted by RSSI strength
                     peers.forEachIndexed { idx, peer ->
                         val angle = (idx * 137.5) * Math.PI / 180.0
                         val normDist = ((-peer.rssi).coerceIn(45, 95) - 45) / 50f
@@ -121,6 +184,17 @@ fun S6RadarBridgeScreen(
                         )
                     }
                 }
+
+                val bridgeSummary = when {
+                    cloudOn && mode != BridgeMode.OFF && pauseReason == BridgePauseReason.ACTIVE ->
+                        "You are an active Bridge (0 hops · Cloud Relay Online)"
+                    bestGw != null ->
+                        "Nearest Bridge ${bestGw.gwId} · ${bestGw.hopCount} ${if (bestGw.hopCount == 1) "hop" else "hops"} away"
+                    cloudOn ->
+                        "Cloud Relay Online (Bridge sharing ${if (mode == BridgeMode.OFF) "Off" else "Paused"})"
+                    else -> "No Bridges in range"
+                }
+                Text(bridgeSummary, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
 
                 if (peers.isEmpty()) {
                     Text(
@@ -137,7 +211,7 @@ fun S6RadarBridgeScreen(
                         ) {
                             Column {
                                 Text("Node #${peer.ephemeralNodeId.take(6)}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                                Text(if (peer.isBridge) "Bridge (${peer.bridgeHopCount} hops)" else "Direct 1-hop BLE", style = MaterialTheme.typography.labelSmall, color = ext.muted)
+                                Text(if (peer.isBridge) "Bridge (Internet gateway)" else "Direct 1-hop BLE", style = MaterialTheme.typography.labelSmall, color = ext.muted)
                             }
                             Surface(color = ext.successSoft, shape = RoundedCornerShape(6.dp)) {
                                 Text("${peer.rssi} dBm", color = ext.success, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
@@ -148,18 +222,103 @@ fun S6RadarBridgeScreen(
             }
         }
 
+        // 2. Volunteer Bridge Controls (Step 4)
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = ext.card),
             border = BorderStroke(1.dp, ext.cardBorder),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Volunteer Bridge Controls", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text("Mode toggle, daily cellular MB cap, and battery floor controls activate with the Cloud Relay Server in Step 4.", style = MaterialTheme.typography.bodySmall, color = ext.muted)
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Volunteer Bridge Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    val (statusText, sBg, sFg) = when (pauseReason) {
+                        BridgePauseReason.ACTIVE -> Triple("Bridging Active", ext.successSoft, ext.success)
+                        BridgePauseReason.LOW_BATTERY -> Triple("Paused · Bat ${batteryPct}% < ${config.batteryFloorPct}%", ext.dangerSoft, ext.danger)
+                        BridgePauseReason.CELLULAR_CAP_REACHED -> Triple("Paused · Cellular Cap Hit", ext.warningSoft, ext.warning)
+                        BridgePauseReason.MODE_OFF -> Triple("Off", ext.warningSoft, ext.muted)
+                        BridgePauseReason.OFFLINE -> Triple("Waiting for Internet", ext.warningSoft, ext.warning)
+                    }
+                    Surface(color = sBg, shape = RoundedCornerShape(999.dp)) {
+                        Text(statusText, color = sFg, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        BridgeMode.OFF to "Off",
+                        BridgeMode.SOS_TEXT to "SOS + Text",
+                        BridgeMode.FULL to "Full",
+                    ).forEach { (itemMode, label) ->
+                        FilterChip(
+                            selected = mode == itemMode,
+                            onClick = { viewModel.setBridgeMode(itemMode) },
+                            label = { Text(label) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Daily Cellular Cap", style = MaterialTheme.typography.bodySmall)
+                        Text("${config.dailyCapMb} MB/day", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    }
+                    Slider(
+                        value = config.dailyCapMb.toFloat(),
+                        onValueChange = { viewModel.setDailyCapMb(it.roundToInt()) },
+                        valueRange = 10f..200f,
+                        steps = 37,
+                    )
+                    LinearProgressIndicator(
+                        progress = { usageFraction },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                    )
+                    Text(
+                        text = String.format(
+                            java.util.Locale.US,
+                            "Cellular used today: %.2f / %d MB (%s)",
+                            usedMb,
+                            config.dailyCapMb,
+                            if (meteredCell) "Metered Cellular" else "Wi-Fi / Unmetered",
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.muted,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Unlimited on Wi-Fi", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                        Text("Continue bridging on Wi-Fi even if cellular cap is hit", style = MaterialTheme.typography.labelSmall, color = ext.muted)
+                    }
+                    Switch(checked = config.unlimitedOnWifi, onCheckedChange = viewModel::setUnlimitedOnWifi)
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Pause Below Battery", style = MaterialTheme.typography.bodySmall)
+                        Text("${config.batteryFloorPct}%", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    }
+                    Slider(
+                        value = config.batteryFloorPct.toFloat(),
+                        onValueChange = { viewModel.setBatteryFloor(it.roundToInt()) },
+                        valueRange = 10f..50f,
+                        steps = 7,
+                    )
+                }
             }
         }
 
+        // 3. Bridge & DTN Impact Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = ext.card),
@@ -167,8 +326,12 @@ fun S6RadarBridgeScreen(
             shape = RoundedCornerShape(14.dp),
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("DTN Carrier Queue", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text("Store-carry-forward Bloom sync bundles and delivery stats activate in Step 6.", style = MaterialTheme.typography.bodySmall, color = ext.muted)
+                Text("Bridge & DTN Impact", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    "Helped deliver ${config.helpedDeliverCount} messages · Carrying $dtnCount DTN bundles (Bloom sync activates in Step 6).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.muted,
+                )
             }
         }
     }

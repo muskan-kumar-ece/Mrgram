@@ -150,6 +150,20 @@ export function encodeGwBeacon(p: GwBeaconPayload): Uint8Array {
   return encode(m, CANONICAL_OPTIONS);
 }
 
+export function decodeGwBeacon(bytes: Uint8Array): GwBeaconPayload {
+  const m = decode(bytes, CANONICAL_OPTIONS) as Map<number, unknown>;
+  if (!(m instanceof Map)) throw new Error('Expected CBOR map for GW_BEACON');
+  return {
+    gw_id: m.get(0) as string,
+    seq: m.get(1) as number,
+    hop_count: m.get(2) as number,
+    max_hops: m.get(3) as number,
+    accepts_files: m.get(4) as boolean,
+    congestion_score: m.get(5) as number,
+    ttl_sec: m.get(6) as number,
+  };
+}
+
 export function encodeReachLeaseUnsigned(p: Omit<ReachLeasePayload, 'target_sig'>): Uint8Array {
   const m = new Map<number, unknown>([
     [0, p.server_routing_token],

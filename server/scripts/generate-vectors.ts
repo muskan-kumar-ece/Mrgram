@@ -2,10 +2,13 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  buildDirectoryRegisterPayload,
+  buildWsAuthPayload,
   bytesToHex,
   deriveChannelTag,
   deriveDestTag,
   deriveIdentityFromMnemonic,
+  deriveServerRoutingToken,
   deriveSharedRendezvousSecret,
   entropyToBip39Mnemonic,
   hexToBytes,
@@ -367,14 +370,47 @@ const cborVectors = {
   })),
 };
 
+const aliceToken = deriveServerRoutingToken(alice.ed25519Pub);
+const bobToken = deriveServerRoutingToken(bob.ed25519Pub);
+const wsNonceHex = '0123456789abcdef0123456789abcdef';
+const wsGwId = 'gw-a1b2c3d4e5f6';
+const wsAuthPayload = buildWsAuthPayload(wsNonceHex, bytesToHex(aliceToken), wsGwId);
+const wsAuthSig = signEd25519(alice.ed25519Priv, wsAuthPayload);
+const dirHandle = '@Alice_Trek';
+const dirPayload = buildDirectoryRegisterPayload(bytesToHex(aliceToken), dirHandle, bytesToHex(alice.x25519Pub));
+const dirSig = signEd25519(alice.ed25519Priv, dirPayload);
+
+const serverAuthVectors = {
+  description: 'MrGram v1 deterministic server_routing_token, WSS auth, and directory signature vectors',
+  alice_server_routing_token_hex: bytesToHex(aliceToken),
+  bob_server_routing_token_hex: bytesToHex(bobToken),
+  ws_auth: {
+    nonce_hex: wsNonceHex,
+    gw_id: wsGwId,
+    payload_utf8: Buffer.from(wsAuthPayload).toString('utf8'),
+    sig_hex: bytesToHex(wsAuthSig),
+  },
+  directory_register: {
+    handle_input: dirHandle,
+    normalized_handle: 'alice_trek',
+    payload_utf8: Buffer.from(dirPayload).toString('utf8'),
+    sig_hex: bytesToHex(dirSig),
+  },
+};
+
 writeFileSync(resolve(outDir, 'e2ee_vectors.json'), JSON.stringify(e2eeVectors, null, 2) + '\n');
 writeFileSync(
   resolve(outDir, 'tag_rotation_vectors.json'),
   JSON.stringify(tagRotationVectors, null, 2) + '\n',
 );
 writeFileSync(resolve(outDir, 'cbor_packets.json'), JSON.stringify(cborVectors, null, 2) + '\n');
+writeFileSync(
+  resolve(outDir, 'server_auth_vectors.json'),
+  JSON.stringify(serverAuthVectors, null, 2) + '\n',
+);
 
 console.log('Generated shared test-vectors/ successfully:');
 console.log(' - e2ee_vectors.json');
 console.log(' - tag_rotation_vectors.json');
 console.log(' - cbor_packets.json');
+console.log(' - server_auth_vectors.json');

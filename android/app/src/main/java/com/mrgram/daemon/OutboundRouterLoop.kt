@@ -5,6 +5,7 @@ import com.mrgram.core.protocol.MrGramPacket
 import com.mrgram.core.protocol.PacketType
 import com.mrgram.core.protocol.Priority
 import com.mrgram.daemon.ble.NearbyPeer
+import com.mrgram.data.local.entities.GatewayEntity
 import com.mrgram.data.local.entities.NeighborRouteEntity
 import java.util.PriorityQueue
 import java.util.concurrent.atomic.AtomicLong
@@ -29,6 +30,7 @@ data class RoutedOutboundItem(
  * Pure Kotlin Priority 0..4 Outbound Router implementing:
  * - Priority Queue ordering: 0 (SOS_FLARE) > 1 (CONTROL/ACK) > 2 (TEXT) > 3 (FILE_CHUNK) > 4 (DTN)
  * - Unicast-first delivery using symmetric neighbor_routes when fresh & reachable
+ * - Gateway gradient unicast using lowest-hop active gateway_table entry when no local route exists
  * - Controlled jittered flood (20–120ms) with split-horizon exclusion when no unicast route exists
  */
 @Singleton
@@ -80,6 +82,7 @@ class OutboundRouterLoop(
         neighborRoute: NeighborRouteEntity?,
         nearbyPeers: List<NearbyPeer>,
         nowSec: Long = System.currentTimeMillis() / 1000L,
+        bestGateway: GatewayEntity? = null,
     ): RoutingDecision {
         val eligible = nearbyPeers.filter { it.bluetoothAddress != item.excludePeerAddress }
         if (eligible.isEmpty()) {
@@ -88,8 +91,10 @@ class OutboundRouterLoop(
 
         val allowUnicast = !item.forceFlood &&
             item.priority != Priority.SOS_FLARE &&
-            item.packetType != PacketType.SOS_FLARE
+            item.packetType != PacketType.SOS_FLARE &&
+            item.packetType != PacketType.GW_BEACON
 
+        // 1. Local neighbor_routes unicast (lowest-hop path to target or reverse ACK)
         if (allowUnicast && neighborRoute != null && (nowSec - neighborRoute.lastSeenAt) <= routeTtlSec) {
             val nextHop = eligible.firstOrNull {
                 it.bluetoothAddress == neighborRoute.nextHopPeerId ||
@@ -100,7 +105,18 @@ class OutboundRouterLoop(
             }
         }
 
-        val jitter = if (item.isRelayForward || item.packetType == PacketType.SOS_FLARE) {
+        // 2. Active Bridge gateway_table gradient unicast (only for upstream traffic, never return ACKs)
+        if (allowUnicast && item.packetType != PacketType.ACK && bestGateway != null && bestGateway.expiresAt > nowSec) {
+            val gwNextHop = eligible.firstOrNull {
+                it.bluetoothAddress == bestGateway.nextHopPeerId ||
+                    it.ephemeralNodeId == bestGateway.nextHopPeerId
+            }
+            if (gwNextHop != null) {
+                return RoutingDecision(targets = listOf(gwNextHop), isUnicast = true, jitterDelayMs = 0L)
+            }
+        }
+
+        val jitter = if (item.isRelayForward || item.packetType == PacketType.SOS_FLARE || item.packetType == PacketType.GW_BEACON) {
             Random.nextLong(FLOOD_JITTER_MIN_MS, FLOOD_JITTER_MAX_MS + 1)
         } else {
             0L

@@ -41,7 +41,7 @@ import com.mrgram.data.local.entities.SosFlareEntity
         BridgeConfigEntity::class,
         SosFlareEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class MrGramDatabase : RoomDatabase() {
@@ -82,6 +82,14 @@ abstract class MrGramDatabase : RoomDatabase() {
                     """.trimIndent()
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_sos_flares_timestamp` ON `sos_flares` (`timestamp`)")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `bridge_config` ADD COLUMN `cellular_bytes_today` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `bridge_config` ADD COLUMN `quota_day_epoch` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `bridge_config` ADD COLUMN `server_url` TEXT NOT NULL DEFAULT 'http://10.0.2.2:3000'")
             }
         }
     }
