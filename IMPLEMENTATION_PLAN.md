@@ -339,18 +339,18 @@ Use this matrix during QA and before declaring any milestone complete:
 > **Instructions for Agents:** Update this table immediately when any task or step passes its exit gate. On resume or restart, read this table first to know the exact ground truth.
 
 ```yaml
-current_phase: "Step 3 Hardened (Audit Fixes S3-H1–S3-H6 Passing; Physical 3-Phone QA Pending)"
+current_phase: "Step 3 Simulated 3-Phone MTU-23 QA Gate PASSED (51/51); Physical 3-Phone Radio QA Ready via scripts/qa_3phone_gate.sh"
 active_step: "Step 3 — Multi-Hop Routing, Anti-Flood Safety, Crowd Channels & SOS Flare"
-next_exact_task: "Run 3-phone offline A—B—C QA gate (1-on-1, #channel, SOS, 50-pkt flood), then plan Step 4"
-blocking_issues: "None (physical Android phones required for real 3-hop BLE radio exit gate)"
-last_verified_gate: "Step 3 Audit Hardening Gate PASSED (2026-12-25): TS 7/7, Android 50/50, assembleDebug APK built"
+next_exact_task: "Run physical 3-phone offline QA via scripts/qa_3phone_gate.sh on USB-connected phones, or begin planning Step 4 (Cloud Relay Server & Single-Bridge Flow)"
+blocking_issues: "Physical 3-phone BLE radio check cannot execute inside remote sandbox (0 ADB devices, no emulator/BLE radio)"
+last_verified_gate: "Step 3 3-Phone Simulated MTU-23 QA Gate PASSED (2026-12-25): TS 7/7, Android 51/51 (incl. ThreePhoneEndToEndQaTest), assembleDebug APK built; physical 3-phone radio QA pending"
 ```
 
 | Step | Title | Target Screens | Status | Verified Date | Notes / Commit Ref |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Step 1** | Crypto Core, Test Vectors, SQLite & Onboarding | `S1`, `S2`, `S3`, `S7` (Backup), `S9` | `[~] Automated Pass (Hardened)` | 2026-12-22 | Commit `5901a02` — TS 7/7, Android 29/29 |
 | **Step 2** | Foreground Service & 1-Hop BLE Chat | `GlobalStrip`, `BottomNav`, `S4`, `S6`, `S8` | `[~] Automated Pass (Hardened)` | 2026-12-22 | Commit `82331b7` — TS 7/7, Android 41/41 |
-| **Step 3** | Multi-Hop Mesh, Crowd Channels & SOS | `S5`, `S10` | `[~] Automated Pass (Hardened)` | 2026-12-25 | TS 7/7, Android 50/50 (no double-send, SOS/channel retries, deep-links, zero-PoW drop, InputSanitizer, S4 hop table), `app-debug.apk` built |
+| **Step 3** | Multi-Hop Mesh, Crowd Channels & SOS | `S5`, `S10` | `[~] Simulated 3-Phone QA Pass` | 2026-12-25 | TS 7/7, Android 51/51 (`ThreePhoneEndToEndQaTest` A—B—C MTU-23 pass), `scripts/qa_3phone_gate.sh` + `app-debug.apk` ready for physical 3-phone BLE check |
 | **Step 4** | Cloud Relay Server & Single-Bridge Flow | `S6` (Bridge Quotas), `S8` | `[ ] Pending` | — | — |
 | **Step 5** | Dual-Bridge Reachability Leases & Route Trace | `S8` (5-Stage Ticks), `S11` | `[ ] Pending` | — | — |
 | **Step 6** | Total Blackout DTN Store-Carry-Forward | `S4`, `S6` (DTN Stats), `S8` | `[ ] Pending` | — | — |
