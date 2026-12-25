@@ -91,7 +91,9 @@ class MeshDaemonService : Service() {
     @Volatile private var hasValidatedInternet = false
     @Volatile private var isMeteredCellular = false
     @Volatile private var latestConfig = BridgeConfigEntity()
+    @Volatile private var configLoaded = false
     @Volatile private var lastBridgeAdvertising = false
+    @Volatile private var lastSentBridgeStatus: Triple<String, Boolean, Boolean>? = null
 
     private val btStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -152,14 +154,20 @@ class MeshDaemonService : Service() {
             IntentFilter(Intent.ACTION_BATTERY_CHANGED),
             ContextCompat.RECEIVER_EXPORTED,
         )
-        runCatching {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val req = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            cm?.registerNetworkCallback(req, networkCallback)
+
+        // Load persisted BridgeConfig (serverUrl/mode) BEFORE opening initial WebSocket
+        serviceScope.launch {
+            latestConfig = bridgeRepository.getConfig()
+            configLoaded = true
+            runCatching {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm?.registerNetworkCallback(req, networkCallback)
+            }
+            refreshConnectivitySnapshot()
         }
-        refreshConnectivitySnapshot()
 
         // Single conflated worker draining Priority 0..4 OutboundRouterLoop + pending retries
         serviceScope.launch {
@@ -173,6 +181,9 @@ class MeshDaemonService : Service() {
         serviceScope.launch {
             cloudRelayClient.isAuthenticated.collectLatest { connected ->
                 meshRepository.setCloudConnected(connected)
+                if (!connected) {
+                    lastSentBridgeStatus = null
+                }
                 evaluateBridgePolicyNow()
                 if (connected) {
                     requestFlush()
@@ -191,10 +202,12 @@ class MeshDaemonService : Service() {
             bridgeRepository.observeConfig().collectLatest { cfg ->
                 val prevUrl = latestConfig.serverUrl
                 latestConfig = cfg
-                if (hasValidatedInternet && prevUrl != cfg.serverUrl) {
+                if (configLoaded && hasValidatedInternet && prevUrl != cfg.serverUrl) {
                     connectCloudRelay(cfg)
                 }
-                evaluateBridgePolicyNow()
+                if (configLoaded) {
+                    evaluateBridgePolicyNow()
+                }
             }
         }
 
@@ -275,7 +288,13 @@ class MeshDaemonService : Service() {
                 }
                 if (cameFromCloud) {
                     serviceScope.launch {
-                        cloudRelayClient.uploadPacket(result.ackWireBytes)
+                        val uploaded = cloudRelayClient.uploadPacket(result.ackWireBytes)
+                        if (uploaded == null) {
+                            outboundRouterLoop.enqueue(
+                                OutboundRouterLoop.fromPacket(result.ackPacket, result.ackWireBytes)
+                            )
+                            requestFlush()
+                        }
                     }
                 } else if (gattReturnAddress != null) {
                     serviceScope.launch {
@@ -530,7 +549,11 @@ class MeshDaemonService : Service() {
         )
         meshRepository.setBridgeStatusSnapshot(policy.pauseReason, bat)
         val gwId = BeaconLeaseLoop.gwIdFromNodeHex(HexUtils.toHex(peerRegistry.currentEphemeralNodeId()))
-        cloudRelayClient.updateBridgeStatus(policy.canAdvertiseBeacon, gwId, policy.acceptsFiles)
+        val desiredStatus = Triple(gwId, policy.canAdvertiseBeacon, policy.acceptsFiles)
+        if (cloudRelayClient.isAuthenticated.value && desiredStatus != lastSentBridgeStatus) {
+            lastSentBridgeStatus = desiredStatus
+            cloudRelayClient.updateBridgeStatus(policy.canAdvertiseBeacon, gwId, policy.acceptsFiles)
+        }
 
         if (policy.canAdvertiseBeacon != lastBridgeAdvertising) {
             lastBridgeAdvertising = policy.canAdvertiseBeacon
@@ -621,8 +644,10 @@ class MeshDaemonService : Service() {
                         if (item.packetType == PacketType.MSG) {
                             directMessageEngine.markAtServer(item.msgId)
                         }
-                        if (item.packetType != PacketType.SOS_FLARE) {
-                            continue // Delivered cleanly via Server WSS; no BLE needed
+                        val hasLocalRoute = item.destTagHex.isNotEmpty() &&
+                            neighborRouteDao.getRoute(item.destTagHex) != null
+                        if (item.packetType != PacketType.SOS_FLARE && (uploaded.deliveredToSocket || !hasLocalRoute)) {
+                            continue // Delivered to live socket or no local BLE route; no BLE needed
                         }
                     }
                 }
@@ -701,12 +726,13 @@ class MeshDaemonService : Service() {
             }
 
             if (peers.isEmpty() || !isBluetoothEnabled()) continue
+            val allowedPeers = deliveryTracker.selectPeersToAttempt(msg.msgId, peers, nowMs)
+            if (allowedPeers.isEmpty()) continue
             val route = frame.destTagHex.takeIf { it.isNotEmpty() }?.let { neighborRouteDao.getRoute(it) }
             val bestGw = gatewayDao.getBestGateway(nowSec)
             val routedItem = OutboundRouterLoop.fromPacket(CborCodec.decodePacket(frame.wireBytes), frame.wireBytes)
-            val decision = outboundRouterLoop.resolveTargets(routedItem, route, peers, nowSec, bestGw)
-            val targetPeers = if (decision.isUnicast) decision.targets else deliveryTracker.selectPeersToAttempt(msg.msgId, peers, nowMs)
-            for (peer in targetPeers) {
+            val decision = outboundRouterLoop.resolveTargets(routedItem, route, allowedPeers, nowSec, bestGw)
+            for (peer in decision.targets) {
                 deliveryTracker.recordAttempt(msg.msgId, peer.ephemeralNodeId, nowMs)
                 val sent = gattTransport.sendPacket(peer.bluetoothAddress, frame.wireBytes)
                 if (sent) {

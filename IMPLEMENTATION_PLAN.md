@@ -339,11 +339,11 @@ Use this matrix during QA and before declaring any milestone complete:
 > **Instructions for Agents:** Update this table immediately when any task or step passes its exit gate. On resume or restart, read this table first to know the exact ground truth.
 
 ```yaml
-current_phase: "Step 4 Automated Scenario 2 Gate PASSED (TS 10/10, Android 59/59); Physical 4-Phone QA Ready via scripts/qa_4phone_step4_gate.sh"
-active_step: "Step 4 — Cloud Relay Server & Single-Bridge Flow"
-next_exact_task: "Audit Step 4 or run physical 4-phone Scenario 2 QA via scripts/qa_4phone_step4_gate.sh, then plan Step 5 (Dual-Bridge Reachability Leases & Route Trace)"
+current_phase: "Step 4.1 Audit Hardening PASSED (TS 11/11, Android 62/62, 23M APK); Physical 4-Phone QA Ready via scripts/qa_4phone_step4_gate.sh"
+active_step: "Step 4 — Cloud Relay Server & Single-Bridge Flow ([~] Automated Scenario 2 Pass — Hardened S4-H1..S4-H6)"
+next_exact_task: "Run physical 4-phone Scenario 2 QA via scripts/qa_4phone_step4_gate.sh (with 4 Android phones) or plan Step 5 (Dual-Bridge Reachability Leases & Route Trace)"
 blocking_issues: "Physical 4-phone BLE/LAN radio check cannot execute inside remote sandbox (0 ADB devices)"
-last_verified_gate: "Step 4 Automated Gate PASSED (2026-12-25): TS 10/10 (incl. live Fastify/ws Scenario 2), Android 59/59 (incl. FourPhoneScenario2QaTest), assembleDebug APK built"
+last_verified_gate: "Step 4 + Step 4.1 Hardening PASSED (2026-12-25): Server Vitest 11/11 + tsc typecheck/build, Android Gradle 62/62 (0 failures/errors/skipped), assembleDebug app-debug.apk (23M)"
 ```
 
 | Step | Title | Target Screens | Status | Verified Date | Notes / Commit Ref |

@@ -79,6 +79,9 @@ class S7ViewModel @Inject constructor(
     private val _directoryNotice = MutableStateFlow<String?>(null)
     val directoryNotice: StateFlow<String?> = _directoryNotice.asStateFlow()
 
+    private val _serverUrlNotice = MutableStateFlow<String?>(null)
+    val serverUrlNotice: StateFlow<String?> = _serverUrlNotice.asStateFlow()
+
     fun revealBackupPhrase() {
         viewModelScope.launch {
             _backupMnemonic.value = identityRepository.getBackupMnemonic()
@@ -105,7 +108,11 @@ class S7ViewModel @Inject constructor(
     }
 
     fun updateServerUrl(url: String) {
-        viewModelScope.launch { bridgeRepository.updateBridgeSettings(serverUrl = url) }
+        viewModelScope.launch {
+            bridgeRepository.saveServerUrl(url)
+                .onSuccess { clean -> _serverUrlNotice.value = "Relay URL saved: $clean" }
+                .onFailure { err -> _serverUrlNotice.value = err.message ?: "Invalid Relay URL" }
+        }
     }
 
     fun registerHandleOnline(handle: String) {
@@ -137,6 +144,7 @@ fun S7SettingsScreen(
     val cloudOn by viewModel.cloudConnected.collectAsState()
     val mnemonic by viewModel.backupMnemonic.collectAsState()
     val dirNotice by viewModel.directoryNotice.collectAsState()
+    val urlNotice by viewModel.serverUrlNotice.collectAsState()
     val ext = MrGramTheme.colors
     val context = LocalContext.current
     val codedPhySupported = remember(context) {
@@ -227,6 +235,10 @@ fun S7SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Save Relay URL")
+                }
+                urlNotice?.let { msg ->
+                    val isErr = msg.startsWith("Invalid")
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = if (isErr) ext.danger else ext.success)
                 }
                 androidx.compose.material3.OutlinedTextField(
                     value = handleDraft,

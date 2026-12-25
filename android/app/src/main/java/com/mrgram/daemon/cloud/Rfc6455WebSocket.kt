@@ -83,7 +83,10 @@ class Rfc6455WebSocket(
         rawSocket.connect(InetSocketAddress(host, port), connectTimeoutMs)
         val sock: Socket = if (isTls) {
             val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            sslFactory.createSocket(rawSocket, host, port, true)
+            val sslSock = sslFactory.createSocket(rawSocket, host, port, true) as javax.net.ssl.SSLSocket
+            sslSock.sslParameters = httpsVerificationParams(sslSock.sslParameters)
+            sslSock.startHandshake()
+            sslSock
         } else {
             rawSocket
         }
@@ -112,7 +115,9 @@ class Rfc6455WebSocket(
         val responseHeader = readHttpHeader(input)
         val lines = responseHeader.split("\r\n")
         val statusLine = lines.firstOrNull().orEmpty()
-        require(statusLine.contains(" 101 ")) { "Expected HTTP 101 Switching Protocols, got: $statusLine" }
+        require(HTTP_101_REGEX.containsMatchIn(statusLine)) {
+            "Expected HTTP 101 Switching Protocols, got: $statusLine"
+        }
 
         val acceptLine = lines.firstOrNull { it.startsWith("Sec-WebSocket-Accept:", ignoreCase = true) }
         val expectedAccept = computeAcceptKey(wsKey)
@@ -248,6 +253,10 @@ class Rfc6455WebSocket(
         private const val OPCODE_PONG = 0xA
         private const val MAX_FRAME_BYTES = 256L * 1024L
         private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        val HTTP_101_REGEX = Regex("^HTTP/1\\.\\d\\s+101\\b")
+
+        fun httpsVerificationParams(base: javax.net.ssl.SSLParameters): javax.net.ssl.SSLParameters =
+            base.apply { endpointIdentificationAlgorithm = "HTTPS" }
 
         fun computeAcceptKey(secWebSocketKey: String): String {
             val sha1 = MessageDigest.getInstance("SHA-1")

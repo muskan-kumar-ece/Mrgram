@@ -15,6 +15,7 @@ import com.mrgram.core.protocol.PacketType
 import com.mrgram.core.protocol.Priority
 import com.mrgram.core.protocol.RouteHint
 import com.mrgram.daemon.ble.NearbyPeer
+import com.mrgram.daemon.ble.OutboundDeliveryTracker
 import com.mrgram.daemon.cloud.CloudRelayClient
 import com.mrgram.daemon.cloud.Rfc6455WebSocket
 import com.mrgram.data.local.MrGramDatabase
@@ -25,6 +26,7 @@ import com.mrgram.data.repo.IdentityRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
+import javax.net.ssl.SSLParameters
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -322,6 +324,83 @@ class Step4BridgeTest {
         } finally {
             running.set(false)
             runCatching { serverSock.close() }
+        }
+    }
+
+    @Test
+    fun `S4-H2 TLS hostname verification params and HTTP 101 status regex reject malformed statuses`() {
+        val params = Rfc6455WebSocket.httpsVerificationParams(SSLParameters())
+        assertEquals("HTTPS", params.endpointIdentificationAlgorithm)
+
+        assertTrue(Rfc6455WebSocket.HTTP_101_REGEX.containsMatchIn("HTTP/1.1 101 Switching Protocols"))
+        assertFalse(Rfc6455WebSocket.HTTP_101_REGEX.containsMatchIn("HTTP/1.1 404 101 Not Found"))
+        assertFalse(Rfc6455WebSocket.HTTP_101_REGEX.containsMatchIn("HTTP/1.1 200 OK"))
+        assertFalse(Rfc6455WebSocket.HTTP_101_REGEX.containsMatchIn("HTTP/1.0 1010 Switching"))
+    }
+
+    @Test
+    fun `S4-H5 BridgeRepository saveServerUrl validates URL host and rejects malformed URLs`() = runTest {
+        val bridgeRepo = BridgeRepository(db.bridgeConfigDao())
+        val bad = bridgeRepo.saveServerUrl("http:///bad")
+        assertTrue(bad.isFailure)
+
+        val badScheme = bridgeRepo.saveServerUrl("ftp://relay.example.com")
+        assertTrue(badScheme.isFailure)
+
+        val good = bridgeRepo.saveServerUrl(" https://relay.example.com:8443/ ")
+        assertTrue(good.isSuccess)
+        assertEquals("https://relay.example.com:8443", good.getOrNull())
+        assertEquals("https://relay.example.com:8443", bridgeRepo.getConfig().serverUrl)
+    }
+
+    @Test
+    fun `S4-H3 OutboundDeliveryTracker enforces 15s cooldown before OutboundRouterLoop resolves unicast targets`() = runTest {
+        val idRepo = IdentityRepository(db.identityDao(), FakeVault())
+        idRepo.createIdentity("RelayNode", nowEpochSec = 1000L)
+        val engine = DirectMessageEngine(
+            db.identityDao(), db.contactDao(), db.messageDao(), db.seenPacketDao(),
+            db.neighborRouteDao(), db.localChannelDao(), db.sosFlareDao(), db.dtnOutboxDao(), db.gatewayDao(),
+        )
+        val senderDb = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), MrGramDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val nowSec = System.currentTimeMillis() / 1000L
+            val nowMs = nowSec * 1000L
+            val beacon = BeaconLeaseLoop(senderDb.seenPacketDao()).buildGwBeaconFrame("gw-c1", acceptsFiles = false, nowSec = nowSec)
+            engine.handleIncomingFrame(beacon.wireBytes, "BridgeC", "CC:00:00:00:00:01", -55, nowSec)
+            val bestGw = db.gatewayDao().getBestGateway(nowSec)
+            assertNotNull(bestGw)
+
+            val tracker = OutboundDeliveryTracker(retryBackoffMs = 15_000L)
+            val router = OutboundRouterLoop()
+            val peerC = NearbyPeer("C0C0C0C0C0C0", "CC:00:00:00:00:01", -55, true, 0, nowMs)
+            val peerOther = NearbyPeer("D0D0D0D0D0D0", "DD:00:00:00:00:02", -75, false, 0, nowMs)
+            val allPeers = listOf(peerOther, peerC)
+            val pkt = dummyPacket()
+            val outbound = OutboundRouterLoop.fromPacket(pkt, CborCodec.encodePacket(pkt))
+            val msgId = HexUtils.toHex(pkt.msgId)
+
+            // Initial pass picks unicast gateway peerC
+            val initialAllowed = tracker.selectPeersToAttempt(msgId, allPeers, nowMs)
+            val initialDecision = router.resolveTargets(outbound, neighborRoute = null, nearbyPeers = initialAllowed, nowSec = nowSec, bestGateway = bestGw)
+            assertTrue(initialDecision.isUnicast)
+            assertEquals(listOf(peerC), initialDecision.targets)
+            tracker.recordAttempt(msgId, peerC.ephemeralNodeId, nowMs)
+
+            // 5s later (inside 15s cooldown), peerC is filtered out BEFORE resolveTargets so it is not spammed
+            val cooldownAllowed = tracker.selectPeersToAttempt(msgId, allPeers, nowMs + 5_000L)
+            assertFalse(cooldownAllowed.contains(peerC))
+            val cooldownDecision = router.resolveTargets(outbound, neighborRoute = null, nearbyPeers = cooldownAllowed, nowSec = nowSec + 5L, bestGateway = bestGw)
+            assertFalse(cooldownDecision.targets.contains(peerC))
+
+            // After 15s cooldown expires, peerC is eligible again
+            val afterCooldownAllowed = tracker.selectPeersToAttempt(msgId, allPeers, nowMs + 15_000L)
+            val afterDecision = router.resolveTargets(outbound, neighborRoute = null, nearbyPeers = afterCooldownAllowed, nowSec = nowSec + 15L, bestGateway = bestGw)
+            assertTrue(afterDecision.isUnicast)
+            assertEquals(listOf(peerC), afterDecision.targets)
+        } finally {
+            senderDb.close()
         }
     }
 

@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -263,14 +264,19 @@ fun S6RadarBridgeScreen(
                     }
                 }
 
+                var capDraft by androidx.compose.runtime.remember(config.dailyCapMb) {
+                    androidx.compose.runtime.mutableFloatStateOf(config.dailyCapMb.toFloat())
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val snappedCap = ((capDraft.roundToInt() + 2) / 5 * 5).coerceIn(10, 200)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Daily Cellular Cap", style = MaterialTheme.typography.bodySmall)
-                        Text("${config.dailyCapMb} MB/day", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                        Text("$snappedCap MB/day", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                     }
                     Slider(
-                        value = config.dailyCapMb.toFloat(),
-                        onValueChange = { viewModel.setDailyCapMb(it.roundToInt()) },
+                        value = capDraft,
+                        onValueChange = { capDraft = it },
+                        onValueChangeFinished = { viewModel.setDailyCapMb(capDraft.roundToInt()) },
                         valueRange = 10f..200f,
                         steps = 37,
                     )
@@ -303,14 +309,19 @@ fun S6RadarBridgeScreen(
                     Switch(checked = config.unlimitedOnWifi, onCheckedChange = viewModel::setUnlimitedOnWifi)
                 }
 
+                var batDraft by androidx.compose.runtime.remember(config.batteryFloorPct) {
+                    androidx.compose.runtime.mutableFloatStateOf(config.batteryFloorPct.toFloat())
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val snappedBat = ((batDraft.roundToInt() + 2) / 5 * 5).coerceIn(10, 50)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Pause Below Battery", style = MaterialTheme.typography.bodySmall)
-                        Text("${config.batteryFloorPct}%", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                        Text("$snappedBat%", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                     }
                     Slider(
-                        value = config.batteryFloorPct.toFloat(),
-                        onValueChange = { viewModel.setBatteryFloor(it.roundToInt()) },
+                        value = batDraft,
+                        onValueChange = { batDraft = it },
+                        onValueChangeFinished = { viewModel.setBatteryFloor(batDraft.roundToInt()) },
                         valueRange = 10f..50f,
                         steps = 7,
                     )

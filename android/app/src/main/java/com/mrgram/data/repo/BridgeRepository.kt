@@ -51,7 +51,7 @@ class BridgeRepository @Inject constructor(
         serverUrl: String? = null,
     ) {
         val c = getConfig()
-        val cleanUrl = serverUrl?.trim()?.trimEnd('/')?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        val cleanUrl = serverUrl?.let { normalizeValidServerUrl(it) }
         bridgeConfigDao.upsert(
             c.copy(
                 bridgeMode = mode?.name ?: c.bridgeMode,
@@ -63,6 +63,23 @@ class BridgeRepository @Inject constructor(
                 serverUrl = cleanUrl ?: c.serverUrl,
             )
         )
+    }
+
+    suspend fun saveServerUrl(rawUrl: String): Result<String> = runCatching {
+        val clean = normalizeValidServerUrl(rawUrl)
+            ?: throw IllegalArgumentException("Invalid URL — use http://host:port or https://host")
+        updateBridgeSettings(serverUrl = clean)
+        clean
+    }
+
+    companion object {
+        fun normalizeValidServerUrl(raw: String): String? {
+            val trimmed = raw.trim().trimEnd('/')
+            if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return null
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+            if (uri.host.isNullOrBlank()) return null
+            return trimmed
+        }
     }
 
     suspend fun recordTransitRelayUsage(

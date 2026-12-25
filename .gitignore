@@ -19,6 +19,7 @@ android/local.properties
 
 # IDE & OS
 .idea/
+android/.kotlin/
 *.iml
 .DS_Store
 Thumbs.db

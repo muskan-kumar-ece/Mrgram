@@ -391,4 +391,72 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
     expect(body.entry.displayName).toBe('Alice');
     expect(body.entry.ed25519Pub).toBe(bytesToHex(alice.ed25519Pub));
   });
+
+  it('S4-H4: rejects spoofed UID, strips control/bidi chars from displayName, and rejects WS payloads > 128 KB', async () => {
+    server = await createRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      mailboxTtlSec: 72 * 3600,
+      originBridgeTtlSec: 900,
+    });
+    const addr = await server.start();
+    const wsUrl = addr.replace(/^http/, 'ws') + '/ws';
+
+    const alice = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('000102030405060708090a0b0c0d0e0f')));
+    const bob = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('101112131415161718191a1b1c1d1e1f')));
+    const tokAlice = bytesToHex(deriveServerRoutingToken(alice.ed25519Pub));
+
+    // 1) Spoofed uid (bob's uid paired with alice's ed25519Pub & valid alice signature) -> 400
+    const dirPayload = buildDirectoryRegisterPayload(tokAlice, '@Alice_Clean', bytesToHex(alice.x25519Pub));
+    const spoofedReg = await server.app.inject({
+      method: 'POST',
+      url: '/api/v1/directory/register',
+      payload: {
+        uid: bytesToHex(bob.uid),
+        serverRoutingToken: tokAlice,
+        handle: '@Alice_Clean',
+        displayName: 'Alice',
+        ed25519Pub: bytesToHex(alice.ed25519Pub),
+        x25519Pub: bytesToHex(alice.x25519Pub),
+        sig: bytesToHex(signEd25519(alice.ed25519Priv, dirPayload)),
+      },
+    });
+    expect(spoofedReg.statusCode).toBe(400);
+
+    // 2) Control & bidi override characters in displayName are stripped on register
+    const dirtyReg = await server.app.inject({
+      method: 'POST',
+      url: '/api/v1/directory/register',
+      payload: {
+        uid: bytesToHex(alice.uid),
+        serverRoutingToken: tokAlice,
+        handle: '@Alice_Clean',
+        displayName: 'Ali\u0000ce\u202E!\u0007\u200E',
+        ed25519Pub: bytesToHex(alice.ed25519Pub),
+        x25519Pub: bytesToHex(alice.x25519Pub),
+        sig: bytesToHex(signEd25519(alice.ed25519Priv, dirPayload)),
+      },
+    });
+    expect(dirtyReg.statusCode).toBe(200);
+
+    const lookupClean = await server.app.inject({
+      method: 'GET',
+      url: '/api/v1/directory/lookup?handle=alice_clean',
+    });
+    expect(lookupClean.statusCode).toBe(200);
+    const cleanBody = lookupClean.json() as { entry: { displayName: string } };
+    expect(cleanBody.entry.displayName).toBe('Alice!');
+
+    // 3) Oversized WS frame (> 128 KB) is rejected / closed cleanly
+    const conn = await authenticateClient(wsUrl, alice);
+    const closeInfo = new Promise<{ code: number }>((resolve) => {
+      conn.ws.once('error', () => {
+        // Expect close immediately following oversized frame error
+      });
+      conn.ws.once('close', (code) => resolve({ code }));
+    });
+    conn.ws.send(JSON.stringify({ type: 'PING', pad: 'x'.repeat(130 * 1024) }));
+    const closed = await closeInfo;
+    expect(closed.code).toBe(1009);
+  });
 });

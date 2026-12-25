@@ -48,7 +48,9 @@ export async function createRelayServer(
   );
 
   const app = Fastify({ logger: false });
-  await app.register(websocket);
+  await app.register(websocket, {
+    options: { maxPayload: 128 * 1024 },
+  });
 
   registerDirectoryRoutes(app, directoryStore, socketManager);
 

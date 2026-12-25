@@ -1,3 +1,4 @@
+import { blake3 } from '@noble/hashes/blake3';
 import { FastifyInstance } from 'fastify';
 import { Pool } from 'pg';
 import {
@@ -160,7 +161,11 @@ export function registerDirectoryRoutes(
     if (!/^[a-z0-9_]{2,32}$/.test(handle)) {
       return reply.code(400).send({ error: 'Handle must match [a-z0-9_]{2,32}' });
     }
-    const displayName = body.displayName.trim().slice(0, 32);
+    const displayName = String(body.displayName ?? '')
+      .replace(/[\u0000-\u001F\u007F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, 32);
     if (displayName.length < 2) {
       return reply.code(400).send({ error: 'Display name must be 2–32 characters' });
     }
@@ -179,6 +184,11 @@ export function registerDirectoryRoutes(
       return reply.code(400).send({ error: 'Invalid key or signature length' });
     }
 
+    const expectedUid = bytesToHex(blake3(edPub, { dkLen: 16 }));
+    if (body.uid?.trim().toLowerCase() !== expectedUid) {
+      return reply.code(400).send({ error: 'uid does not match Ed25519 public key' });
+    }
+
     const expectedToken = bytesToHex(deriveServerRoutingToken(edPub));
     if (body.serverRoutingToken?.toLowerCase() !== expectedToken) {
       return reply.code(400).send({ error: 'serverRoutingToken mismatch' });
@@ -192,7 +202,7 @@ export function registerDirectoryRoutes(
     try {
       const entry: DirectoryEntry = {
         serverRoutingToken: expectedToken,
-        uid: body.uid.trim().toLowerCase(),
+        uid: expectedUid,
         handle,
         displayName,
         ed25519Pub: bytesToHex(edPub),
@@ -202,6 +212,10 @@ export function registerDirectoryRoutes(
       await directoryStore.upsert(entry);
       return reply.code(200).send({ ok: true, entry });
     } catch (err) {
+      const pgCode = (err as { code?: string }).code;
+      if (pgCode === '23505') {
+        return reply.code(409).send({ error: 'Handle already registered by another identity' });
+      }
       return reply.code(409).send({ error: (err as Error).message });
     }
   });

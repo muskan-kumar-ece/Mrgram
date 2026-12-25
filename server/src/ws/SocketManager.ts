@@ -179,7 +179,13 @@ export class SocketManager {
   }
 
   recordOriginBridge(msgIdHex: string, gwId: string, nowSec: number): void {
-    this.originBridgeByMsgId.set(msgIdHex.toLowerCase(), {
+    const key = msgIdHex.toLowerCase();
+    this.originBridgeByMsgId.delete(key);
+    if (this.originBridgeByMsgId.size >= SocketManager.MAX_ORIGIN_ENTRIES) {
+      const oldestKey = this.originBridgeByMsgId.keys().next().value;
+      if (oldestKey) this.originBridgeByMsgId.delete(oldestKey);
+    }
+    this.originBridgeByMsgId.set(key, {
       gwId,
       expiresAtSec: nowSec + this.originBridgeTtlSec,
     });
@@ -247,4 +253,6 @@ export class SocketManager {
       subscribedTags: this.subscribersByTag.size,
     };
   }
+
+  static readonly MAX_ORIGIN_ENTRIES = 10_000;
 }

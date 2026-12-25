@@ -100,11 +100,13 @@ class CloudRelayClient @Inject constructor(
         desiredContactTokens = contactTokens.distinct()
         shouldStayConnected = true
 
-        if (urlChanged) {
-            closeSocketOnly()
-        }
-        if (activeSocket == null && reconnectJob?.isActive != true) {
-            openWebSocket(normalized)
+        scope.launch {
+            if (urlChanged) {
+                closeSocketOnly()
+            }
+            if (activeSocket == null && reconnectJob?.isActive != true) {
+                openWebSocket(normalized)
+            }
         }
     }
 
@@ -112,14 +114,14 @@ class CloudRelayClient @Inject constructor(
         shouldStayConnected = false
         reconnectJob?.cancel()
         reconnectJob = null
-        closeSocketOnly()
         _onlineTokens.value = emptySet()
+        scope.launch { closeSocketOnly() }
     }
 
     fun updateSubscriptions(destTags: List<String>) {
         desiredTags = destTags.distinct()
         if (_isAuthenticated.value) {
-            sendSubscribeTags(desiredTags)
+            scope.launch { sendSubscribeTags(desiredTags) }
         }
     }
 
@@ -133,7 +135,8 @@ class CloudRelayClient @Inject constructor(
                 .put("active", active)
                 .put("gwId", gwId)
                 .put("acceptsFiles", acceptsFiles)
-            activeSocket?.sendText(payload.toString())
+                .toString()
+            scope.launch { activeSocket?.sendText(payload) }
         }
     }
 
@@ -142,12 +145,11 @@ class CloudRelayClient @Inject constructor(
         if (_isAuthenticated.value && desiredContactTokens.isNotEmpty()) {
             val arr = JSONArray()
             desiredContactTokens.forEach { arr.put(it) }
-            activeSocket?.sendText(
-                JSONObject()
-                    .put("type", "PRESENCE_QUERY")
-                    .put("tokens", arr)
-                    .toString()
-            )
+            val payload = JSONObject()
+                .put("type", "PRESENCE_QUERY")
+                .put("tokens", arr)
+                .toString()
+            scope.launch { activeSocket?.sendText(payload) }
         }
     }
 
