@@ -154,5 +154,12 @@ class Step5ViewModelsTest {
         assertTrue(inboundVm.retryNotice.first { it != null }!!.contains("Channel"))
         assertEquals(1, retriedFrames.size)
         assertFalse(S11ViewModel.parseTrace("corrupt-json", alice.displayName, 50L).isEmpty())
+
+        // S5-H5: uiState emits Ready for known msgId, NotFound for missing msgId, and isOutbound is false for inbound/channel
+        assertTrue(vm.uiState.first { it is com.mrgram.ui.screens.S11UiState.Ready } is com.mrgram.ui.screens.S11UiState.Ready)
+        assertTrue(vm.isOutbound.first { it })
+        assertFalse(inboundVm.isOutbound.value)
+        val missingVm = S11ViewModel(SavedStateHandle(mapOf("msgId" to "does-not-exist")), chatRepo, db.fileTransferDao(), idRepo)
+        assertTrue(missingVm.uiState.first { it is com.mrgram.ui.screens.S11UiState.NotFound } is com.mrgram.ui.screens.S11UiState.NotFound)
     }
 }

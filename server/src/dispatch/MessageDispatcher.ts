@@ -121,7 +121,7 @@ export class MessageDispatcher {
     }
 
     if (sender.bridgeActive && sender.gwId && pkt.type !== PacketType.ACK) {
-      this.socketManager.recordOriginBridge(msgIdHex, sender.gwId, nowSec);
+      this.socketManager.recordOriginBridge(msgIdHex, sender.gwId, nowSec, sender.id);
     }
 
     if (pkt.type === PacketType.ACK) {
@@ -203,6 +203,26 @@ export class MessageDispatcher {
 
     // 3. Step 5 Dual-Bridge lookup via RedisLeaseStore (offline Target D reachable behind Bridge G2)
     if (pkt.type === PacketType.MSG || pkt.type === PacketType.SOS_FLARE || pkt.type === PacketType.ACK) {
+      const existingPending = this.pendingDeliveries.get(msgIdHex);
+      if (existingPending) {
+        this.socketManager.sendJson(sender, {
+          type: 'UPLOAD_ACK',
+          msgId: msgIdHex,
+          packetId: packetIdHex,
+          stage: 'AT_SERVER',
+          deliveredToSocket: true,
+        });
+        return {
+          ok: true,
+          msgIdHex,
+          packetIdHex,
+          deliveredToSocket: true,
+          storedInMailbox: false,
+          routeReason: 'BRIDGE_DELIVER',
+          viaGwId: existingPending.activeLease.gwId,
+        };
+      }
+
       const candidateTokens = msg.targetTokenHex?.trim()
         ? [msg.targetTokenHex.trim().toLowerCase()]
         : await this.leaseStore.resolveTokensByTag(destTagHex, nowSec);
@@ -417,6 +437,9 @@ export class MessageDispatcher {
     lease: ReachLeaseEntry,
     remainingLeases: ReachLeaseEntry[],
   ): boolean {
+    if (this.pendingDeliveries.has(msgIdHex)) {
+      return true;
+    }
     const session = this.socketManager.getActiveBridgeSession(lease.gwId);
     if (!session) return false;
 
@@ -432,9 +455,10 @@ export class MessageDispatcher {
     });
     if (!sent) return false;
 
-    this.cancelPendingBridgeDelivery(msgIdHex);
     const timer = setTimeout(() => {
-      void this.failoverBridgeDelivery(msgIdHex, lease.gwId, Math.floor(Date.now() / 1000));
+      void this.failoverBridgeDelivery(msgIdHex, lease.gwId, Math.floor(Date.now() / 1000)).catch((err) => {
+        console.error(`[MessageDispatcher] failover timeout error for ${msgIdHex}:`, err);
+      });
     }, this.bridgeDeliverTimeoutMs);
     timer.unref();
 
@@ -467,7 +491,11 @@ export class MessageDispatcher {
 
     clearTimeout(pending.timer);
     this.pendingDeliveries.delete(msgIdHex);
-    await this.leaseStore.removeBridgeLease(pending.targetToken, failedGwId, nowSec, 60);
+    try {
+      await this.leaseStore.removeBridgeLease(pending.targetToken, failedGwId, nowSec, 60);
+    } catch (err) {
+      console.error(`[MessageDispatcher] removeBridgeLease failed for ${failedGwId}:`, err);
+    }
 
     for (let i = 0; i < pending.remainingLeases.length; i++) {
       const candidate = pending.remainingLeases[i];
@@ -488,16 +516,21 @@ export class MessageDispatcher {
       }
     }
 
-    await this.enqueueMailbox(
-      pending.msgIdHex,
-      pending.destTagHex,
-      pending.targetToken,
-      pending.rawBytes,
-      pending.createdAt,
-      pending.expiresAt,
-      nowSec,
-    );
-    return { ok: true, action: 'MAILBOX_FALLBACK' };
+    try {
+      await this.enqueueMailbox(
+        pending.msgIdHex,
+        pending.destTagHex,
+        pending.targetToken,
+        pending.rawBytes,
+        pending.createdAt,
+        pending.expiresAt,
+        nowSec,
+      );
+      return { ok: true, action: 'MAILBOX_FALLBACK' };
+    } catch (err) {
+      console.error(`[MessageDispatcher] enqueueMailbox fallback failed for ${msgIdHex}:`, err);
+      return { ok: false, action: 'MAILBOX_FALLBACK' };
+    }
   }
 
   private async enqueueMailbox(

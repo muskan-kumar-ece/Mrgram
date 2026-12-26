@@ -154,7 +154,7 @@ export async function createRelayServer(
             socketManager.sendJson(session, { type: 'ERROR', error: 'Invalid or already claimed gwId' });
             break;
           }
-          if (!session.bridgeActive && prevGwId) {
+          if (prevGwId && (!session.bridgeActive || (session.gwId && session.gwId !== prevGwId))) {
             await dispatcher.handleBridgeDisconnected(prevGwId);
           }
           socketManager.sendJson(session, {

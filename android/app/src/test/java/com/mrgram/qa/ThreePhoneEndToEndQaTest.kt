@@ -59,6 +59,7 @@ import org.robolectric.RobolectricTestRunner
 class ThreePhoneEndToEndQaTest {
 
     private val dispatcher = UnconfinedTestDispatcher()
+    private val viewModelStore = androidx.lifecycle.ViewModelStore()
     private lateinit var nodeA: VirtualPhone
     private lateinit var nodeB: VirtualPhone
     private lateinit var nodeC: VirtualPhone
@@ -204,6 +205,7 @@ class ThreePhoneEndToEndQaTest {
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
         nodeA.db.close()
         nodeB.db.close()
         nodeC.db.close()
@@ -240,7 +242,14 @@ class ThreePhoneEndToEndQaTest {
 
         // Verify S4 on A sees Charlie via 2 BT hops (learned from B's ACK relay)
         nodeA.meshRepo.updateNearbyPeers(listOf(nodeB.peerEntry))
-        val s4A = S4ViewModel(nodeA.chatRepo, nodeA.sosRepo)
+        val s4A = androidx.lifecycle.ViewModelProvider(
+            viewModelStore,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                    S4ViewModel(nodeA.chatRepo, nodeA.sosRepo) as T
+            },
+        )["s4A", S4ViewModel::class.java]
         assertEquals("2 BT hops", s4A.chats.first { it.isNotEmpty() }.first().reachabilityLabel)
 
         // Step 3 Gate: Crowd Channel #main-stage between A & C (zero QR for channel) via B
@@ -272,7 +281,14 @@ class ThreePhoneEndToEndQaTest {
         assertEquals("Trapped", flaresOnC.first().condition)
         assertFalse(flaresOnC.first().isMine)
 
-        val s4C = S4ViewModel(nodeC.chatRepo, nodeC.sosRepo)
+        val s4C = androidx.lifecycle.ViewModelProvider(
+            viewModelStore,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                    S4ViewModel(nodeC.chatRepo, nodeC.sosRepo) as T
+            },
+        )["s4C", S4ViewModel::class.java]
         assertEquals(1, s4C.unreadSosCount.first { it == 1 })
 
         // Step 3 Gate: 50-packet spam flood on B throttles cleanly via RateLimiter

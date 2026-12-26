@@ -23,11 +23,12 @@ class OutboundDeliveryTracker(
         msgId: String,
         candidates: List<NearbyPeer>,
         nowMs: Long,
+        backoffMs: Long = retryBackoffMs,
     ): List<NearbyPeer> {
         val attempts = attemptedPeers[msgId] ?: return candidates
         return candidates.filter { peer ->
             val lastAttempt = attempts[peer.ephemeralNodeId] ?: return@filter true
-            nowMs - lastAttempt >= retryBackoffMs
+            nowMs - lastAttempt >= backoffMs
         }
     }
 

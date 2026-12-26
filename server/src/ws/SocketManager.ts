@@ -36,6 +36,7 @@ export interface AuthResponsePayload {
 
 interface OriginBridgeEntry {
   gwId: string;
+  sessionId?: string;
   expiresAtSec: number;
 }
 
@@ -43,6 +44,7 @@ const GW_ID_REGEX = /^[a-zA-Z0-9_-]{3,48}$/;
 
 export class SocketManager {
   private readonly allSessions = new Set<ClientSession>();
+  private readonly sessionById = new Map<string, ClientSession>();
   private readonly sessionsByToken = new Map<string, Set<ClientSession>>();
   private readonly subscribersByTag = new Map<string, Set<ClientSession>>();
   private readonly bridgeByGwId = new Map<string, ClientSession>();
@@ -65,6 +67,7 @@ export class SocketManager {
       lastSeenMs: nowMs,
     };
     this.allSessions.add(session);
+    this.sessionById.set(session.id, session);
     this.sendJson(session, {
       type: 'AUTH_CHALLENGE',
       nonce: session.challengeNonce,
@@ -215,7 +218,7 @@ export class SocketManager {
     return out;
   }
 
-  recordOriginBridge(msgIdHex: string, gwId: string, nowSec: number): void {
+  recordOriginBridge(msgIdHex: string, gwId: string, nowSec: number, sessionId?: string): void {
     const key = msgIdHex.toLowerCase();
     this.originBridgeByMsgId.delete(key);
     if (this.originBridgeByMsgId.size >= SocketManager.MAX_ORIGIN_ENTRIES) {
@@ -224,6 +227,7 @@ export class SocketManager {
     }
     this.originBridgeByMsgId.set(key, {
       gwId,
+      sessionId,
       expiresAtSec: nowSec + this.originBridgeTtlSec,
     });
   }
@@ -236,7 +240,10 @@ export class SocketManager {
       this.originBridgeByMsgId.delete(key);
       return null;
     }
-    const session = this.bridgeByGwId.get(entry.gwId);
+    let session = this.bridgeByGwId.get(entry.gwId);
+    if ((!session || !session.authenticated || !session.bridgeActive || session.socket.readyState !== 1) && entry.sessionId) {
+      session = this.sessionById.get(entry.sessionId);
+    }
     if (!session || !session.authenticated || !session.bridgeActive || session.socket.readyState !== 1) {
       return null;
     }
@@ -253,6 +260,7 @@ export class SocketManager {
 
   removeSession(session: ClientSession): void {
     this.allSessions.delete(session);
+    this.sessionById.delete(session.id);
     if (session.serverRoutingToken) {
       const tokenSet = this.sessionsByToken.get(session.serverRoutingToken);
       if (tokenSet) {

@@ -249,7 +249,7 @@ export class MinimalRespClient implements RedisCommandClient {
     if (this.socket && !this.socket.destroyed) return this.socket;
     if (this.connectPromise) {
       await this.connectPromise;
-      return this.socket!;
+      if (this.socket && !this.socket.destroyed) return this.socket;
     }
     const parsed = new URL(this.redisUrl);
     const host = parsed.hostname || '127.0.0.1';
@@ -257,33 +257,58 @@ export class MinimalRespClient implements RedisCommandClient {
     const password = parsed.password ? decodeURIComponent(parsed.password) : '';
     const dbIndex = parsed.pathname && parsed.pathname.length > 1 ? Number(parsed.pathname.slice(1)) : 0;
 
+    let settled = false;
+    this.buffer = Buffer.alloc(0);
     this.connectPromise = new Promise<void>((resolve, reject) => {
+      const failConnect = (err: Error, sock?: net.Socket) => {
+        if (this.socket === sock) this.socket = null;
+        this.connectPromise = null;
+        this.buffer = Buffer.alloc(0);
+        const waiters = this.pending.splice(0);
+        waiters.forEach((w) => w.reject(err));
+        if (sock && !sock.destroyed) sock.destroy();
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+
       const sock = net.createConnection({ host, port }, async () => {
-        this.socket = sock;
         try {
-          if (password) await this.exec(['AUTH', password]);
-          if (dbIndex > 0) await this.exec(['SELECT', String(dbIndex)]);
-          resolve();
+          if (password) await this.sendRaw(sock, ['AUTH', password]);
+          if (dbIndex > 0) await this.sendRaw(sock, ['SELECT', String(dbIndex)]);
+          this.socket = sock;
+          this.connectPromise = null;
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
         } catch (err) {
-          reject(err as Error);
+          failConnect(err as Error, sock);
         }
       });
       sock.on('data', (chunk: Buffer) => this.onData(chunk));
       sock.on('error', (err) => {
-        const waiters = this.pending.splice(0);
-        waiters.forEach((w) => w.reject(err));
-        reject(err);
+        failConnect(err, sock);
       });
       sock.on('close', () => {
         const waiters = this.pending.splice(0);
         waiters.forEach((w) => w.reject(new Error('Redis connection closed')));
-        this.socket = null;
+        if (this.socket === sock) this.socket = null;
         this.connectPromise = null;
+        this.buffer = Buffer.alloc(0);
+        if (!settled) {
+          settled = true;
+          reject(new Error('Redis connection closed'));
+        }
       });
     });
 
     await this.connectPromise;
-    return this.socket!;
+    if (!this.socket || this.socket.destroyed) {
+      throw new Error('Redis socket unavailable after connect');
+    }
+    return this.socket;
   }
 
   private onData(chunk: Buffer): void {
@@ -313,6 +338,10 @@ export class MinimalRespClient implements RedisCommandClient {
     }
     if (prefix === '$') {
       const len = Number(header);
+      if (!Number.isInteger(len) || len < -1) {
+        this.buffer = Buffer.alloc(0);
+        return { value: null, error: `Invalid RESP bulk length: ${header}` };
+      }
       if (len === -1) {
         this.buffer = this.buffer.subarray(crlf + 2);
         return { value: null };
@@ -323,20 +352,35 @@ export class MinimalRespClient implements RedisCommandClient {
       this.buffer = this.buffer.subarray(total);
       return { value };
     }
+    this.buffer = Buffer.alloc(0);
     return { value: null, error: `Unsupported RESP reply prefix: ${prefix}` };
   }
 
-  private async exec(args: string[]): Promise<string | null> {
-    const sock = await this.ensureConnected();
+  private sendRaw(sock: net.Socket, args: string[]): Promise<string | null> {
+    if (sock.destroyed) {
+      return Promise.reject(new Error('Redis connection closed'));
+    }
     const parts: string[] = [`*${args.length}\r\n`];
     for (const arg of args) {
       const bLen = Buffer.byteLength(arg, 'utf8');
       parts.push(`$${bLen}\r\n${arg}\r\n`);
     }
     return new Promise<string | null>((resolve, reject) => {
-      this.pending.push({ resolve, reject });
-      sock.write(parts.join(''));
+      const entry = { resolve, reject };
+      this.pending.push(entry);
+      try {
+        sock.write(parts.join(''));
+      } catch (err) {
+        const idx = this.pending.indexOf(entry);
+        if (idx !== -1) this.pending.splice(idx, 1);
+        reject(err as Error);
+      }
     });
+  }
+
+  private async exec(args: string[]): Promise<string | null> {
+    const sock = await this.ensureConnected();
+    return this.sendRaw(sock, args);
   }
 
   async get(key: string): Promise<string | null> {
@@ -352,12 +396,17 @@ export class MinimalRespClient implements RedisCommandClient {
   }
 
   async quit(): Promise<void> {
-    if (this.socket && !this.socket.destroyed) {
-      await this.exec(['QUIT']).catch(() => {});
-      this.socket.destroy();
+    const sock = this.socket;
+    if (sock && !sock.destroyed) {
+      await Promise.race([
+        this.exec(['QUIT']).catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 250)),
+      ]);
+      sock.destroy();
     }
     this.socket = null;
     this.connectPromise = null;
+    this.buffer = Buffer.alloc(0);
   }
 }
 
@@ -367,6 +416,7 @@ export class MinimalRespClient implements RedisCommandClient {
  */
 export class RedisLeaseStore implements LeaseStore {
   private readonly client: RedisCommandClient;
+  private readonly keyLocks = new Map<string, Promise<void>>();
 
   constructor(
     redisUrlOrClient: string | RedisCommandClient,
@@ -380,61 +430,91 @@ export class RedisLeaseStore implements LeaseStore {
     // Connection established lazily on first command or verified in production health checks.
   }
 
+  private async withKeyLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.keyLocks.get(lockKey) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    this.keyLocks.set(lockKey, gate);
+    try {
+      await prev.catch(() => {});
+      return await fn();
+    } finally {
+      if (this.keyLocks.get(lockKey) === gate) {
+        this.keyLocks.delete(lockKey);
+      }
+      release();
+    }
+  }
+
+  private safeParseJson<T>(raw: string | null, fallback: T): T {
+    if (!raw) return fallback;
+    try {
+      const parsed = JSON.parse(raw) as T;
+      return parsed ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
   async upsertLease(entry: ReachLeaseEntry, nowSec: number): Promise<LeaseUpsertResult> {
     const token = entry.serverRoutingToken.trim().toLowerCase();
-    const cooldownRaw = await this.client.get(`lease_cd:${token}:${entry.gwId}`);
-    if (cooldownRaw) {
-      const cd = JSON.parse(cooldownRaw) as CooldownEntry;
-      if (cd.cooldownUntilSec > nowSec && entry.issuedAt <= cd.blockedUpToIssuedAt) {
+    return this.withKeyLock(`lease:${token}`, async () => {
+      const cooldownRaw = await this.client.get(`lease_cd:${token}:${entry.gwId}`);
+      if (cooldownRaw) {
+        const cd = this.safeParseJson<CooldownEntry | null>(cooldownRaw, null);
+        if (cd && cd.cooldownUntilSec > nowSec && entry.issuedAt <= cd.blockedUpToIssuedAt) {
+          return {
+            accepted: false,
+            reason: 'Stale lease blocked by REACH_FAILED cooldown',
+            leases: await this.getActiveLeases(token, nowSec),
+          };
+        }
+      }
+
+      const lastIssuedRaw = await this.client.get(`lease_seq:${token}:${entry.gwId}`);
+      if (lastIssuedRaw !== null && Number.isFinite(Number(lastIssuedRaw)) && entry.issuedAt <= Number(lastIssuedRaw)) {
         return {
           accepted: false,
-          reason: 'Stale lease blocked by REACH_FAILED cooldown',
+          reason: 'Replayed or stale REACH_LEASE issued_at',
           leases: await this.getActiveLeases(token, nowSec),
         };
       }
-    }
 
-    const lastIssuedRaw = await this.client.get(`lease_seq:${token}:${entry.gwId}`);
-    if (lastIssuedRaw !== null && entry.issuedAt <= Number(lastIssuedRaw)) {
-      return {
-        accepted: false,
-        reason: 'Replayed or stale REACH_LEASE issued_at',
-        leases: await this.getActiveLeases(token, nowSec),
+      const clampedExpiresAt = Math.min(entry.expiresAt, nowSec + this.maxLeaseTtlSec);
+      if (clampedExpiresAt <= nowSec) {
+        return {
+          accepted: false,
+          reason: 'REACH_LEASE already expired',
+          leases: await this.getActiveLeases(token, nowSec),
+        };
+      }
+
+      const normalized: ReachLeaseEntry = {
+        ...entry,
+        serverRoutingToken: token,
+        leaseTagHex: entry.leaseTagHex.toLowerCase(),
+        expiresAt: clampedExpiresAt,
       };
-    }
 
-    const clampedExpiresAt = Math.min(entry.expiresAt, nowSec + this.maxLeaseTtlSec);
-    if (clampedExpiresAt <= nowSec) {
-      return {
-        accepted: false,
-        reason: 'REACH_LEASE already expired',
-        leases: await this.getActiveLeases(token, nowSec),
-      };
-    }
+      const existing = await this.getActiveLeases(token, nowSec);
+      const updated = mergeTopTwoLeases(existing, normalized, nowSec);
+      const maxExp = Math.max(...updated.map((l) => l.expiresAt));
+      const ttl = Math.max(1, Math.min(this.maxLeaseTtlSec, maxExp - nowSec));
 
-    const normalized: ReachLeaseEntry = {
-      ...entry,
-      serverRoutingToken: token,
-      leaseTagHex: entry.leaseTagHex.toLowerCase(),
-      expiresAt: clampedExpiresAt,
-    };
-
-    const existing = await this.getActiveLeases(token, nowSec);
-    const updated = mergeTopTwoLeases(existing, normalized, nowSec);
-    const maxExp = Math.max(...updated.map((l) => l.expiresAt));
-    const ttl = Math.max(1, Math.min(this.maxLeaseTtlSec, maxExp - nowSec));
-
-    await this.client.setex(`lease:${token}`, ttl, JSON.stringify(updated));
-    await this.client.setex(`lease_seq:${token}:${entry.gwId}`, this.maxLeaseTtlSec, String(normalized.issuedAt));
-    return { accepted: true, leases: updated };
+      await this.client.setex(`lease:${token}`, ttl, JSON.stringify(updated));
+      await this.client.setex(`lease_seq:${token}:${entry.gwId}`, this.maxLeaseTtlSec, String(normalized.issuedAt));
+      return { accepted: true, leases: updated };
+    });
   }
 
   async getActiveLeases(serverRoutingToken: string, nowSec: number): Promise<ReachLeaseEntry[]> {
     const token = serverRoutingToken.trim().toLowerCase();
     const raw = await this.client.get(`lease:${token}`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as ReachLeaseEntry[];
-    return parsed.filter((l) => l.expiresAt > nowSec);
+    const parsed = this.safeParseJson<ReachLeaseEntry[]>(raw, []);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((l) => l && typeof l.expiresAt === 'number' && l.expiresAt > nowSec);
   }
 
   async removeBridgeLease(
@@ -444,22 +524,24 @@ export class RedisLeaseStore implements LeaseStore {
     cooldownSec: number = 60,
   ): Promise<void> {
     const token = serverRoutingToken.trim().toLowerCase();
-    const current = await this.getActiveLeases(token, nowSec);
-    const removed = current.find((l) => l.gwId === gwId);
-    const next = current.filter((l) => l.gwId !== gwId);
-    if (next.length === 0) {
-      await this.client.del(`lease:${token}`);
-    } else {
-      const maxExp = Math.max(...next.map((l) => l.expiresAt));
-      await this.client.setex(`lease:${token}`, Math.max(1, maxExp - nowSec), JSON.stringify(next));
-    }
-    const seqRaw = await this.client.get(`lease_seq:${token}:${gwId}`);
-    const blockedIssued = removed?.issuedAt ?? (seqRaw ? Number(seqRaw) : nowSec);
-    const cd: CooldownEntry = {
-      blockedUpToIssuedAt: blockedIssued,
-      cooldownUntilSec: nowSec + cooldownSec,
-    };
-    await this.client.setex(`lease_cd:${token}:${gwId}`, Math.max(1, cooldownSec), JSON.stringify(cd));
+    await this.withKeyLock(`lease:${token}`, async () => {
+      const current = await this.getActiveLeases(token, nowSec);
+      const removed = current.find((l) => l.gwId === gwId);
+      const next = current.filter((l) => l.gwId !== gwId);
+      if (next.length === 0) {
+        await this.client.del(`lease:${token}`);
+      } else {
+        const maxExp = Math.max(...next.map((l) => l.expiresAt));
+        await this.client.setex(`lease:${token}`, Math.max(1, maxExp - nowSec), JSON.stringify(next));
+      }
+      const seqRaw = await this.client.get(`lease_seq:${token}:${gwId}`);
+      const blockedIssued = removed?.issuedAt ?? (seqRaw && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : nowSec);
+      const cd: CooldownEntry = {
+        blockedUpToIssuedAt: blockedIssued,
+        cooldownUntilSec: nowSec + cooldownSec,
+      };
+      await this.client.setex(`lease_cd:${token}:${gwId}`, Math.max(1, cooldownSec), JSON.stringify(cd));
+    });
   }
 
   async bindTags(serverRoutingToken: string, destTags: string[], ttlSec: number, nowSec: number): Promise<void> {
@@ -469,22 +551,26 @@ export class RedisLeaseStore implements LeaseStore {
       const tag = raw.trim().toLowerCase();
       if (!/^[0-9a-f]{24}$/.test(tag)) continue;
       const key = `tag:${tag}`;
-      const existingRaw = await this.client.get(key);
-      const map: Record<string, number> = existingRaw ? (JSON.parse(existingRaw) as Record<string, number>) : {};
-      for (const [k, exp] of Object.entries(map)) {
-        if (exp <= nowSec) delete map[k];
-      }
-      map[token] = expiresAtSec;
-      await this.client.setex(key, Math.max(60, ttlSec), JSON.stringify(map));
+      await this.withKeyLock(key, async () => {
+        const existingRaw = await this.client.get(key);
+        const parsed = this.safeParseJson<Record<string, number>>(existingRaw, {});
+        const map: Record<string, number> =
+          parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {};
+        for (const [k, exp] of Object.entries(map)) {
+          if (typeof exp !== 'number' || exp <= nowSec) delete map[k];
+        }
+        map[token] = expiresAtSec;
+        await this.client.setex(key, Math.max(60, ttlSec), JSON.stringify(map));
+      });
     }
   }
 
   async resolveTokensByTag(destTagHex: string, nowSec: number): Promise<string[]> {
     const raw = await this.client.get(`tag:${destTagHex.trim().toLowerCase()}`);
-    if (!raw) return [];
-    const map = JSON.parse(raw) as Record<string, number>;
-    return Object.entries(map)
-      .filter(([, exp]) => exp > nowSec)
+    const parsed = this.safeParseJson<Record<string, number>>(raw, {});
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    return Object.entries(parsed)
+      .filter(([, exp]) => typeof exp === 'number' && exp > nowSec)
       .map(([tok]) => tok);
   }
 

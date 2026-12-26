@@ -73,6 +73,12 @@ data class RouteTraceStep(
     val note: String,
 )
 
+sealed interface S11UiState {
+    data object Loading : S11UiState
+    data object NotFound : S11UiState
+    data class Ready(val message: MessageEntity) : S11UiState
+}
+
 @HiltViewModel
 class S11ViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
@@ -82,7 +88,13 @@ class S11ViewModel @Inject constructor(
 ) : ViewModel() {
     val msgId: String = checkNotNull(savedStateHandle["msgId"])
 
-    val message: StateFlow<MessageEntity?> = chatRepository.observeMessage(msgId)
+    private val observedMessage = chatRepository.observeMessage(msgId)
+
+    val uiState: StateFlow<S11UiState> = observedMessage
+        .map { if (it == null) S11UiState.NotFound else S11UiState.Ready(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), S11UiState.Loading)
+
+    val message: StateFlow<MessageEntity?> = observedMessage
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val fileTransfer: StateFlow<FileTransferEntity?> = fileTransferDao.observeByMsgId(msgId)
@@ -91,7 +103,7 @@ class S11ViewModel @Inject constructor(
     private val myUidFlow = identityRepository.observeIdentity().map { it?.uid }
 
     val isOutbound: StateFlow<Boolean> = combine(message, myUidFlow) { msg, myUid ->
-        msg != null && myUid != null && msg.senderId == myUid
+        msg != null && !msg.isChannel && myUid != null && msg.senderId == myUid
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val timeline: StateFlow<List<RouteTraceStep>> = message.map { msg ->
@@ -153,7 +165,7 @@ fun S11RouteTraceSheet(
     onBack: () -> Unit,
     viewModel: S11ViewModel = hiltViewModel(),
 ) {
-    val msg by viewModel.message.collectAsState()
+    val uiState by viewModel.uiState.collectAsState()
     val transfer by viewModel.fileTransfer.collectAsState()
     val isOutbound by viewModel.isOutbound.collectAsState()
     val timeline by viewModel.timeline.collectAsState()
@@ -174,16 +186,28 @@ fun S11RouteTraceSheet(
             )
         }
     ) { padding ->
-        val currentMsg = msg
-        if (currentMsg == null) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Message not found", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text("ID: ${viewModel.msgId}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+        val currentMsg = when (val state = uiState) {
+            is S11UiState.Loading -> {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text("Loading route trace…", style = MaterialTheme.typography.bodyMedium, color = ext.muted)
+                }
+                return@Scaffold
             }
-            return@Scaffold
+            is S11UiState.NotFound -> {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Message not found", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("ID: ${viewModel.msgId}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                }
+                return@Scaffold
+            }
+            is S11UiState.Ready -> state.message
         }
 
         val currentStatus = DeliveryStatus.fromNameOrDefault(currentMsg.status)
@@ -209,7 +233,7 @@ fun S11RouteTraceSheet(
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
                             )
-                            DeliveryStatusBadge(statusName = currentMsg.status, isOutbound = true)
+                            DeliveryStatusBadge(statusName = currentMsg.status, isOutbound = isOutbound)
                         }
                         Text(
                             text = currentMsg.bodyOrMediaRef,

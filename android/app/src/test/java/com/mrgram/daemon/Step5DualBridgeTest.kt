@@ -186,4 +186,75 @@ class Step5DualBridgeTest {
             bridgeDb.close()
         }
     }
+
+    @Test
+    fun `S5-H4 and S5-H5 OutboundDeliveryTracker honors 60s AT_BRIDGE override and DirectMessageEngine sanitizes gw label in ACK`() = runTest {
+        val tracker = com.mrgram.daemon.ble.OutboundDeliveryTracker()
+        val peer = com.mrgram.daemon.ble.NearbyPeer("PEER01", "AA:BB:CC:DD:EE:01", -60, false, 0, 1_000L)
+        tracker.recordAttempt("msg-at-bridge", peer.ephemeralNodeId, nowMs = 10_000L)
+
+        // With 15s default backoff, peer is eligible at t=30s; with 60s AT_BRIDGE backoff, peer is skipped at t=30s and allowed at t=75s
+        assertEquals(1, tracker.selectPeersToAttempt("msg-at-bridge", listOf(peer), nowMs = 30_000L).size)
+        assertTrue(tracker.selectPeersToAttempt("msg-at-bridge", listOf(peer), nowMs = 30_000L, backoffMs = 60_000L).isEmpty())
+        assertEquals(1, tracker.selectPeersToAttempt("msg-at-bridge", listOf(peer), nowMs = 75_000L, backoffMs = 60_000L).size)
+
+        // Verify DirectMessageEngine carries sanitized gw label across BRIDGE_DELIVER -> encrypted ACK -> sender trace
+        val senderDb = db
+        val targetDb = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), MrGramDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val senderIdRepo = IdentityRepository(senderDb.identityDao(), FakeVault())
+            val alice = senderIdRepo.createIdentity("Alice", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { it.toByte() }), nowEpochSec = 1000L)
+            val targetIdRepo = IdentityRepository(targetDb.identityDao(), FakeVault())
+            val bob = targetIdRepo.createIdentity("Bob", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { (it + 16).toByte() }), nowEpochSec = 1000L)
+
+            val senderMeshRepo = MeshRepository(senderDb.neighborRouteDao(), senderDb.gatewayDao(), senderDb.dtnOutboxDao())
+            val senderEngine = DirectMessageEngine(senderDb.identityDao(), senderDb.contactDao(), senderDb.messageDao(), senderDb.seenPacketDao())
+            val targetEngine = DirectMessageEngine(targetDb.identityDao(), targetDb.contactDao(), targetDb.messageDao(), targetDb.seenPacketDao())
+            val noopDaemon = object : DaemonController {
+                override fun ensureMeshRunning() {}
+                override fun enqueueRoutedFrame(frame: OutboundFrame) {}
+                override fun isRunning() = true
+            }
+            val senderChatRepo = ChatRepository(senderDb.contactDao(), senderDb.messageDao(), senderIdRepo, senderEngine, noopDaemon, senderMeshRepo)
+            val targetChatRepo = ChatRepository(targetDb.contactDao(), targetDb.messageDao(), targetIdRepo, targetEngine, noopDaemon, MeshRepository(targetDb.neighborRouteDao(), targetDb.gatewayDao(), targetDb.dtnOutboxDao()))
+
+            val bobOnAlice = (senderChatRepo.pairFromQrUri(targetIdRepo.buildSignedQrUri(), 1000L) as QrPairResult.Success).contact
+            targetChatRepo.pairFromQrUri(senderIdRepo.buildSignedQrUri(), 1000L)
+
+            val msgFrame = senderEngine.prepareOutboundText(bobOnAlice.userId, "Bridge label ping", nowSec = 20_000L)
+            val targetEdPub = HexUtils.fromHex(bob.ed25519Pub)
+            val leaseTag = CryptoManager.deriveServerRoutingToken(targetEdPub).copyOf(RotatingTagGenerator.TAG_LENGTH_BYTES)
+            val bridgeDeliverBytes = CborCodec.encodePacket(
+                com.mrgram.core.protocol.MrGramPacket(
+                    v = 1,
+                    type = PacketType.BRIDGE_DELIVER,
+                    packetId = ByteArray(16) { 0x55 },
+                    msgId = HexUtils.fromHex(msgFrame.msgId),
+                    priority = Priority.TEXT_VOICE,
+                    hopCount = 0,
+                    hopLimit = 7,
+                    createdAt = 20_000L,
+                    expiresAt = 23_600L,
+                    copiesLeft = 1,
+                    destTag = leaseTag,
+                    routeHint = com.mrgram.core.protocol.RouteHint.GATEWAY_DOWN,
+                    powNonce = 0L,
+                    payloadCiphertext = msgFrame.wireBytes,
+                )
+            )
+
+            // Deliver with dirty control chars in peer label -> sanitized inside remoteMeta
+            val received = targetEngine.handleIncomingFrame(bridgeDeliverBytes, "GW\u0007 #9B\u202E", "11:22:33:44", nowSec = 20_001L)
+                as IncomingPacketResult.MessageReceived
+            val ackResult = senderEngine.handleIncomingFrame(received.ackWireBytes, "Cloud Relay", DirectMessageEngine.CLOUD_PEER_ADDRESS, nowSec = 20_002L)
+            assertTrue(ackResult is IncomingPacketResult.AckApplied)
+            val savedMsg = senderDb.messageDao().getById(msgFrame.msgId)!!
+            assertEquals(DeliveryStatus.DELIVERED.name, savedMsg.status)
+            assertTrue("Expected sanitized GW #9B label in trace: ${savedMsg.routeTrace}", savedMsg.routeTrace.contains("GW #9B Delivery (1 hop)"))
+        } finally {
+            targetDb.close()
+        }
+    }
 }

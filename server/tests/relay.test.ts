@@ -1,7 +1,13 @@
 import { randomBytes } from 'node:crypto';
+import net from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createRelayServer, RelayServerInstance } from '../src/index.js';
+import { MessageDispatcher } from '../src/dispatch/MessageDispatcher.js';
+import { MinimalRespClient, RedisCommandClient, RedisLeaseStore } from '../src/leases/RedisLeaseStore.js';
+import { InMemoryMailboxStore } from '../src/mailbox/PostgresMailbox.js';
+import { FcmNotifier } from '../src/push/FcmNotifier.js';
+import { SocketManager } from '../src/ws/SocketManager.js';
 import {
   encodeMrGramPacket,
   encodePacketAad,
@@ -29,6 +35,7 @@ import {
 interface WsQueue {
   ws: WebSocket;
   nextMsg(): Promise<Record<string, unknown>>;
+  tryNextMsg(timeoutMs?: number): Promise<Record<string, unknown> | null>;
   close(): Promise<void>;
 }
 
@@ -55,11 +62,32 @@ async function connectWs(url: string): Promise<WsQueue> {
       const immediate = queue.shift();
       if (immediate) return Promise.resolve(immediate);
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('WS message timeout')), 4000);
-        waiters.push((msg) => {
+        const waiter = (msg: Record<string, unknown>) => {
           clearTimeout(timer);
           resolve(msg);
-        });
+        };
+        const timer = setTimeout(() => {
+          const idx = waiters.indexOf(waiter);
+          if (idx !== -1) waiters.splice(idx, 1);
+          reject(new Error('WS message timeout'));
+        }, 4000);
+        waiters.push(waiter);
+      });
+    },
+    tryNextMsg(timeoutMs = 150) {
+      const immediate = queue.shift();
+      if (immediate) return Promise.resolve(immediate);
+      return new Promise((resolve) => {
+        const waiter = (msg: Record<string, unknown>) => {
+          clearTimeout(timer);
+          resolve(msg);
+        };
+        const timer = setTimeout(() => {
+          const idx = waiters.indexOf(waiter);
+          if (idx !== -1) waiters.splice(idx, 1);
+          resolve(null);
+        }, timeoutMs);
+        waiters.push(waiter);
       });
     },
     async close() {
@@ -689,5 +717,325 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
     await connG2.close();
     await connG3.close();
     await onlineD2.close();
+  });
+
+  it('S5-H1 & S5-H3: handles ephemeral gwId rotation across origin/delivery bridges and deduplicates in-flight PACKET_UP retries', async () => {
+    server = await createRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      mailboxTtlSec: 72 * 3600,
+      originBridgeTtlSec: 900,
+      leaseTtlSec: 600,
+      bridgeDeliverTimeoutMs: 5_000,
+    });
+    const addr = await server.start();
+    const wsUrl = addr.replace(/^http/, 'ws') + '/ws';
+
+    const senderA = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('000102030405060708090a0b0c0d0e0f')));
+    const targetD = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('101112131415161718191a1b1c1d1e1f')));
+    const g1Id = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('202122232425262728292a2b2c2d2e2f')));
+    const g2Id = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('303132333435363738393a3b3c3d3e3f')));
+    const g3Id = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('404142434445464748494a4b4c4d4e4f')));
+
+    const sharedAD = deriveSharedRendezvousSecret(senderA.x25519Priv, targetD.x25519Pub, senderA.uid, targetD.uid);
+    const tokenD = deriveServerRoutingToken(targetD.ed25519Pub);
+    const leaseTagD = tokenD.subarray(0, 12);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const destTagAD = deriveDestTag(sharedAD, nowSec);
+
+    const preD = await authenticateClient(wsUrl, targetD);
+    preD.ws.send(JSON.stringify({ type: 'SUBSCRIBE_TAGS', destTags: [bytesToHex(destTagAD)] }));
+    expect((await preD.nextMsg()).type).toBe('SUBSCRIBED');
+    await preD.close();
+
+    const connG1 = await authenticateClient(wsUrl, g1Id, { gwId: 'gw-rot-a1', bridgeActive: true });
+    const connG2 = await authenticateClient(wsUrl, g2Id, { gwId: 'gw-rot-b1', bridgeActive: true });
+    const connG3 = await authenticateClient(wsUrl, g3Id, { gwId: 'gw-rot-b2', bridgeActive: true });
+
+    const registerLease = async (conn: WsQueue, gwId: string, hopDistance: number) => {
+      const unsigned = encodeReachLeaseUnsigned({
+        server_routing_token: tokenD,
+        gw_id: gwId,
+        hop_distance: hopDistance,
+        issued_at: nowSec,
+        expires_at: nowSec + 600,
+      });
+      const leaseBytes = encodeReachLease({
+        server_routing_token: tokenD,
+        gw_id: gwId,
+        hop_distance: hopDistance,
+        issued_at: nowSec,
+        expires_at: nowSec + 600,
+        target_sig: signEd25519(targetD.ed25519Priv, unsigned),
+      });
+      const pkt = encodeMrGramPacket({
+        v: 1,
+        type: PacketType.REACH_LEASE,
+        packet_id: randomBytes(16),
+        msg_id: randomBytes(16),
+        priority: 1,
+        hop_count: hopDistance,
+        hop_limit: 7,
+        created_at: nowSec,
+        expires_at: nowSec + 600,
+        copies_left: 1,
+        dest_tag: leaseTagD,
+        route_hint: RouteHint.GATEWAY_UP,
+        pow_nonce: 0,
+        payload_ciphertext: leaseBytes,
+      });
+      conn.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(pkt).toString('base64url') }));
+      expect((await conn.nextMsg()).stage).toBe('LEASE_REGISTERED');
+    };
+
+    await registerLease(connG2, 'gw-rot-b1', 1);
+    await registerLease(connG3, 'gw-rot-b2', 2);
+
+    const msgId = randomBytes(16);
+    const aad = encodePacketAad({ v: 1, type: PacketType.MSG, msg_id: msgId, dest_tag: destTagAD, created_at: nowSec });
+    const sealed = sealXChaCha20(sharedAD, randomBytes(24), utf8ToBytes('Rotation + Dedup'), aad);
+    const pktUp = encodeMrGramPacket({
+      v: 1,
+      type: PacketType.MSG,
+      packet_id: randomBytes(16),
+      msg_id: msgId,
+      priority: 2,
+      hop_count: 1,
+      hop_limit: 7,
+      created_at: nowSec,
+      expires_at: nowSec + 3600,
+      copies_left: 1,
+      dest_tag: destTagAD,
+      route_hint: RouteHint.GATEWAY_UP,
+      pow_nonce: 0,
+      payload_ciphertext: sealed,
+    });
+    const pktB64 = Buffer.from(pktUp).toString('base64url');
+    connG1.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: pktB64 }));
+    expect((await connG1.nextMsg()).type).toBe('UPLOAD_ACK');
+    expect((await connG2.nextMsg()).gwId).toBe('gw-rot-b1');
+
+    // S5-H3: Zone A G1 retries same msgId while pending on G2 -> UPLOAD_ACK sent to G1 without duplicate BRIDGE_DELIVER on G2
+    connG1.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: pktB64 }));
+    const dupUpAck = await connG1.nextMsg();
+    expect(dupUpAck.type).toBe('UPLOAD_ACK');
+    expect(dupUpAck.deliveredToSocket).toBe(true);
+    await expect(connG2.tryNextMsg(120)).resolves.toBeNull();
+
+    // S5-H1 part A: Origin G1 rotates ephemeral gwId while remaining active
+    connG1.ws.send(JSON.stringify({ type: 'BRIDGE_STATUS', active: true, gwId: 'gw-rot-a2', acceptsFiles: false }));
+    const g1RotAck = await connG1.nextMsg();
+    expect(g1RotAck.type).toBe('BRIDGE_STATUS_ACK');
+    expect(g1RotAck.gwId).toBe('gw-rot-a2');
+
+    // S5-H1 part B: G2 rotates gwId while holding in-flight BRIDGE_DELIVER -> immediate failover to G3!
+    connG2.ws.send(JSON.stringify({ type: 'BRIDGE_STATUS', active: true, gwId: 'gw-rot-b1-new', acceptsFiles: false }));
+    const g2RotAck = await connG2.nextMsg();
+    expect(g2RotAck.type).toBe('BRIDGE_STATUS_ACK');
+    expect(g2RotAck.gwId).toBe('gw-rot-b1-new');
+
+    const g3Down = await connG3.nextMsg();
+    expect(g3Down.type).toBe('PACKET_DOWN');
+    expect(g3Down.reason).toBe('BRIDGE_DELIVER');
+    expect(g3Down.gwId).toBe('gw-rot-b2');
+
+    // G3 returns Target D's ACK -> RETURN_ACK still resolves G1 even though G1 rotated from gw-rot-a1 -> gw-rot-a2!
+    const ackBytes = encodeMrGramPacket({
+      v: 1,
+      type: PacketType.ACK,
+      packet_id: randomBytes(16),
+      msg_id: msgId,
+      priority: 1,
+      hop_count: 1,
+      hop_limit: 7,
+      created_at: nowSec,
+      expires_at: nowSec + 3600,
+      copies_left: 1,
+      dest_tag: destTagAD,
+      route_hint: RouteHint.GATEWAY_DOWN,
+      pow_nonce: 0,
+      payload_ciphertext: new Uint8Array([4]),
+    });
+    connG3.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(ackBytes).toString('base64url') }));
+    expect((await connG3.nextMsg()).type).toBe('UPLOAD_ACK');
+    const returnAck = await connG1.nextMsg();
+    expect(returnAck.type).toBe('PACKET_DOWN');
+    expect(returnAck.reason).toBe('RETURN_ACK');
+    expect(returnAck.msgId).toBe(bytesToHex(msgId));
+
+    await connG1.close();
+    await connG2.close();
+    await connG3.close();
+  });
+
+  it('S5-H2: serializes concurrent RedisLeaseStore writes, recovers MinimalRespClient on disconnect, and keeps failover resilient', async () => {
+    // 1) Concurrent RedisLeaseStore upsertLease preserves both G2 and G3 under async yield latency
+    const backing = new Map<string, string>();
+    const yieldTick = () => new Promise((r) => setTimeout(r, 10));
+    const asyncFakeClient: RedisCommandClient = {
+      async get(key) {
+        await yieldTick();
+        return backing.get(key) ?? null;
+      },
+      async setex(key, _sec, val) {
+        await yieldTick();
+        backing.set(key, val);
+      },
+      async del(key) {
+        await yieldTick();
+        backing.delete(key);
+      },
+      async quit() {},
+    };
+    const store = new RedisLeaseStore(asyncFakeClient, 600);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const tok = 'a'.repeat(64);
+    const [r1, r2] = await Promise.all([
+      store.upsertLease(
+        {
+          serverRoutingToken: tok,
+          gwId: 'gw-conc-1',
+          leaseTagHex: tok.slice(0, 24),
+          hopDistance: 1,
+          issuedAt: nowSec,
+          expiresAt: nowSec + 600,
+        },
+        nowSec,
+      ),
+      store.upsertLease(
+        {
+          serverRoutingToken: tok,
+          gwId: 'gw-conc-2',
+          leaseTagHex: tok.slice(0, 24),
+          hopDistance: 2,
+          issuedAt: nowSec,
+          expiresAt: nowSec + 600,
+        },
+        nowSec,
+      ),
+    ]);
+    expect(r1.accepted).toBe(true);
+    expect(r2.accepted).toBe(true);
+    const activeAfterConc = await store.getActiveLeases(tok, nowSec);
+    expect(activeAfterConc.map((l) => l.gwId).sort()).toEqual(['gw-conc-1', 'gw-conc-2']);
+
+    // Corrupt JSON stored under lease/tag keys degrades cleanly without throwing
+    backing.set(`lease:${tok}`, '{bad-json');
+    backing.set(`tag:${'b'.repeat(24)}`, 'not-json');
+    expect(await store.getActiveLeases(tok, nowSec)).toEqual([]);
+    expect(await store.resolveTokensByTag('b'.repeat(24), nowSec)).toEqual([]);
+
+    // 2) MinimalRespClient clears buffer and resets connectPromise across mid-frame drop & reconnect
+    let connCount = 0;
+    const fakeRedis = net.createServer((sock) => {
+      connCount++;
+      const idx = connCount;
+      let leftover = '';
+      sock.on('data', (chunk) => {
+        leftover += chunk.toString('utf8');
+        if (idx === 1) {
+          // Send half a RESP reply and drop socket abruptly to simulate stale buffer + broken socket
+          sock.write('$5\r\nhel');
+          sock.destroy();
+          return;
+        }
+        if (leftover.includes('QUIT')) {
+          sock.end('+OK\r\n');
+          leftover = '';
+          return;
+        }
+        if (leftover.includes('GET') && leftover.includes('k1')) {
+          sock.write('$2\r\nok\r\n');
+          leftover = '';
+        }
+      });
+    });
+    await new Promise<void>((res) => fakeRedis.listen(0, '127.0.0.1', () => res()));
+    const tcpAddr = fakeRedis.address() as net.AddressInfo;
+    const respClient = new MinimalRespClient(`redis://127.0.0.1:${tcpAddr.port}`);
+    await expect(respClient.get('k1')).rejects.toThrow();
+    await expect(respClient.get('k1')).resolves.toBe('ok');
+    await respClient.quit();
+    await new Promise<void>((res) => fakeRedis.close(() => res()));
+
+    // 3) failoverBridgeDelivery catches Redis errors during removeBridgeLease and still falls back to MailboxStore
+    const socketManager = new SocketManager(900);
+    const mailboxStore = new InMemoryMailboxStore();
+    const pushNotifier = new FcmNotifier();
+    const failingClient: RedisCommandClient = {
+      async get(key) {
+        return backing.get(key) ?? null;
+      },
+      async setex(key, sec, val) {
+        if (key.startsWith('lease_cd:')) throw new Error('Simulated Redis outage on cooldown write');
+        backing.set(key, val);
+      },
+      async del(key) {
+        if (key.startsWith('lease:')) throw new Error('Simulated Redis outage on lease delete');
+        backing.delete(key);
+      },
+      async quit() {},
+    };
+    const flakyLeaseStore = new RedisLeaseStore(failingClient, 600);
+    const targetD = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('101112131415161718191a1b1c1d1e1f')));
+    const tokDHex = bytesToHex(deriveServerRoutingToken(targetD.ed25519Pub));
+    await flakyLeaseStore.upsertLease(
+      {
+        serverRoutingToken: tokDHex,
+        gwId: 'gw-flaky',
+        leaseTagHex: tokDHex.slice(0, 24),
+        hopDistance: 1,
+        issuedAt: nowSec,
+        expiresAt: nowSec + 600,
+      },
+      nowSec,
+    );
+    const dispatcher = new MessageDispatcher(socketManager, mailboxStore, pushNotifier, 3600, flakyLeaseStore, undefined, 50);
+
+    const makeMockSession = (gwId: string | null) => {
+      const sent: unknown[] = [];
+      const fakeWs = { readyState: 1, send: (d: string) => sent.push(JSON.parse(d)) } as unknown as WebSocket;
+      const s = socketManager.createSession(fakeWs);
+      s.authenticated = true;
+      s.serverRoutingToken = gwId ? '11'.repeat(32) : '22'.repeat(32);
+      if (gwId) socketManager.setBridgeStatus(s, true, gwId, false);
+      return { s, sent };
+    };
+    const g1Sess = makeMockSession('gw-origin-flaky');
+    const g2Sess = makeMockSession('gw-flaky');
+    const msgId = randomBytes(16);
+    const destTag = randomBytes(12);
+    const pktUp = encodeMrGramPacket({
+      v: 1,
+      type: PacketType.MSG,
+      packet_id: randomBytes(16),
+      msg_id: msgId,
+      priority: 2,
+      hop_count: 1,
+      hop_limit: 7,
+      created_at: nowSec,
+      expires_at: nowSec + 3600,
+      copies_left: 1,
+      dest_tag: destTag,
+      route_hint: RouteHint.GATEWAY_UP,
+      pow_nonce: 0,
+      payload_ciphertext: utf8ToBytes('failover-resilience'),
+    });
+
+    const outcome = await dispatcher.handlePacketUp(
+      g1Sess.s,
+      { type: 'PACKET_UP', packetB64: Buffer.from(pktUp).toString('base64url'), targetTokenHex: tokDHex },
+      nowSec,
+    );
+    expect(outcome.routeReason).toBe('BRIDGE_DELIVER');
+    const rfOutcome = await dispatcher.handleReachFailed(
+      g2Sess.s,
+      { type: 'REACH_FAILED', msgId: bytesToHex(msgId), gwId: 'gw-flaky', reason: 'TIMEOUT' },
+      nowSec,
+    );
+    expect(rfOutcome.ok).toBe(true);
+    expect(rfOutcome.action).toBe('MAILBOX_FALLBACK');
+    expect(await mailboxStore.count()).toBe(1);
+    dispatcher.close();
   });
 });

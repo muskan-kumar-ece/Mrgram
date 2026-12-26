@@ -94,6 +94,7 @@ class MeshDaemonService : Service() {
     private var rotateJob: Job? = null
     private var beaconJob: Job? = null
     private var leaseJob: Job? = null
+    private var leaseTickerJob: Job? = null
     @Volatile private var hasValidatedInternet = false
     @Volatile private var isMeteredCellular = false
     @Volatile private var latestConfig = BridgeConfigEntity()
@@ -185,7 +186,10 @@ class MeshDaemonService : Service() {
 
         // Observe Cloud Relay auth & presence state
         serviceScope.launch {
+            var wasConnected = cloudRelayClient.isAuthenticated.value
             cloudRelayClient.isAuthenticated.collectLatest { connected ->
+                val droppedOffline = wasConnected && !connected
+                wasConnected = connected
                 meshRepository.setCloudConnected(connected)
                 if (!connected) {
                     lastSentBridgeStatus = null
@@ -193,6 +197,8 @@ class MeshDaemonService : Service() {
                 evaluateBridgePolicyNow()
                 if (connected) {
                     requestFlush()
+                } else if (droppedOffline) {
+                    emitReachLeaseIfDue()
                 }
             }
         }
@@ -272,12 +278,14 @@ class MeshDaemonService : Service() {
         }
 
         // Loop 2b: Reachability Lease emission on Bridge change + 3-minute interval when offline
+        leaseJob?.cancel()
         leaseJob = serviceScope.launch {
             gatewayDao.observeAll().collectLatest {
                 emitReachLeaseIfDue()
             }
         }
-        serviceScope.launch {
+        leaseTickerJob?.cancel()
+        leaseTickerJob = serviceScope.launch {
             while (isActive) {
                 delay(BeaconLeaseLoop.LEASE_INTERVAL_MS)
                 emitReachLeaseIfDue()
@@ -761,6 +769,7 @@ class MeshDaemonService : Service() {
                 delay(BleConstants.NODE_ID_ROTATE_INTERVAL_MS)
                 if (loopsActive && isBluetoothEnabled()) {
                     advertiserLoop.start(peerRegistry.currentEphemeralNodeId(), isBridge = lastBridgeAdvertising)
+                    evaluateBridgePolicyNow()
                 }
             }
         }
@@ -915,7 +924,12 @@ class MeshDaemonService : Service() {
             }
 
             if (peers.isEmpty() || !isBluetoothEnabled()) continue
-            val allowedPeers = deliveryTracker.selectPeersToAttempt(msg.msgId, peers, nowMs)
+            val retryBackoffMs = if (msg.status == DeliveryStatus.AT_BRIDGE.name) {
+                AT_BRIDGE_RETRY_BACKOFF_MS
+            } else {
+                OutboundDeliveryTracker.DEFAULT_RETRY_BACKOFF_MS
+            }
+            val allowedPeers = deliveryTracker.selectPeersToAttempt(msg.msgId, peers, nowMs, retryBackoffMs)
             if (allowedPeers.isEmpty()) continue
             val route = frame.destTagHex.takeIf { it.isNotEmpty() }?.let { neighborRouteDao.getRoute(it) }
             val bestGw = gatewayDao.getBestGateway(nowSec)
@@ -1038,5 +1052,6 @@ class MeshDaemonService : Service() {
         private const val SOS_NOTIF_ID = 3001
         const val ACTION_FLUSH_OUTBOUND = "com.mrgram.action.FLUSH_OUTBOUND"
         private const val OUTBOUND_SWEEP_INTERVAL_MS = 15_000L
+        private const val AT_BRIDGE_RETRY_BACKOFF_MS = 60_000L
     }
 }

@@ -859,7 +859,10 @@ class DirectMessageEngine @Inject constructor(
         )
         val inserted = messageDao.insertIgnore(entity) != -1L
         val remoteMeta = if (bridgeHopCount != null) {
-            JSONObject().put("hops", bridgeHopCount).toString()
+            JSONObject()
+                .put("hops", bridgeHopCount)
+                .put("gw", com.mrgram.core.protocol.InputSanitizer.sanitizeLabel(fromPeerLabel, 32).ifBlank { "Bridge" })
+                .toString()
         } else null
         val (ackPkt, ackBytes) = buildAckPacket(matchedContact, pkt.msgId, nowSec, remoteMeta)
         return IncomingPacketResult.MessageReceived(
@@ -1013,7 +1016,11 @@ class DirectMessageEngine @Inject constructor(
                 val remoteHops = remoteMeta?.optInt("hops", 0) ?: 0
                 if (remoteHops > 0) {
                     val hopWord = if (remoteHops == 1) "hop" else "hops"
-                    traceJson = appendTrace(traceJson, DeliveryStatus.AT_SERVER.name, nowSec, "Bridge G2 Delivery ($remoteHops $hopWord)")
+                    val gwLabel = com.mrgram.core.protocol.InputSanitizer.sanitizeLabel(
+                        remoteMeta?.optString("gw", "") ?: "",
+                        32,
+                    ).ifBlank { "Bridge G2" }
+                    traceJson = appendTrace(traceJson, DeliveryStatus.AT_SERVER.name, nowSec, "$gwLabel Delivery ($remoteHops $hopWord)")
                 }
                 val hopText = if (pkt.hopCount > 0) " (${pkt.hopCount + 1} hops)" else ""
                 val updatedTrace = appendTrace(traceJson, DeliveryStatus.DELIVERED.name, nowSec, "Target ACK from $fromPeerLabel$hopText")
