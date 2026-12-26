@@ -1,0 +1,48 @@
+{
+  "description": "MrGram v1 Step 5 Dual-Bridge BRIDGE_DELIVER and REACH_FAILED canonical CBOR vectors",
+  "reach_failed_payload": {
+    "msg_id_hex": "a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8",
+    "gw_id": "bridge-g2",
+    "dest_tag_hex": "e87aec007977680b096cf499",
+    "reason": "TARGET_UNREACHABLE",
+    "cbor_hex": "a40050a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b801696272696467652d6732024ce87aec007977680b096cf49903725441524745545f554e524541434841424c45"
+  },
+  "packets": [
+    {
+      "name": "BRIDGE_DELIVER",
+      "v": 1,
+      "type": 12,
+      "packet_id_hex": "d1d2d3d4d5d6d7d8e1e2e3e4e5e6e7e8",
+      "msg_id_hex": "a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8",
+      "priority": 2,
+      "hop_count": 0,
+      "hop_limit": 7,
+      "created_at": 1797916200,
+      "expires_at": 1798089000,
+      "copies_left": 1,
+      "dest_tag_hex": "e87aec007977680b096cf499",
+      "route_hint": 2,
+      "pow_nonce": 0,
+      "payload_ciphertext_hex": "ae000101010250c1c2c3c4c5c6c7c8d1d2d3d4d5d6d7d80350a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8040205010607071a6b2a0628081a6b2ca92809030a4cf7b3efabd81dedf27fc27a7a0b000c000d584a000102030405060708090a0b0c0d0e0f10111213141516175a20087bf12a7ee84bc336be713cc8bda87fb48e84772552a34ff5641ea814b01b7108f883d37c6c07b493b0bf3bb72e1491",
+      "cbor_hex": "ae0001010c0250d1d2d3d4d5d6d7d8e1e2e3e4e5e6e7e80350a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8040205000607071a6b2a0628081a6b2ca92809010a4ce87aec007977680b096cf4990b020c000d589cae000101010250c1c2c3c4c5c6c7c8d1d2d3d4d5d6d7d80350a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8040205010607071a6b2a0628081a6b2ca92809030a4cf7b3efabd81dedf27fc27a7a0b000c000d584a000102030405060708090a0b0c0d0e0f10111213141516175a20087bf12a7ee84bc336be713cc8bda87fb48e84772552a34ff5641ea814b01b7108f883d37c6c07b493b0bf3bb72e1491"
+    },
+    {
+      "name": "REACH_FAILED",
+      "v": 1,
+      "type": 13,
+      "packet_id_hex": "e1e2e3e4e5e6e7e8f1f2f3f4f5f6f7f8",
+      "msg_id_hex": "a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8",
+      "priority": 1,
+      "hop_count": 0,
+      "hop_limit": 6,
+      "created_at": 1797916210,
+      "expires_at": 1797916330,
+      "copies_left": 1,
+      "dest_tag_hex": "e87aec007977680b096cf499",
+      "route_hint": 1,
+      "pow_nonce": 0,
+      "payload_ciphertext_hex": "a40050a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b801696272696467652d6732024ce87aec007977680b096cf49903725441524745545f554e524541434841424c45",
+      "cbor_hex": "ae0001010d0250e1e2e3e4e5e6e7e8f1f2f3f4f5f6f7f80350a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8040105000606071a6b2a0632081a6b2a06aa09010a4ce87aec007977680b096cf4990b010c000d5840a40050a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b801696272696467652d6732024ce87aec007977680b096cf49903725441524745545f554e524541434841424c45"
+    }
+  ]
+}

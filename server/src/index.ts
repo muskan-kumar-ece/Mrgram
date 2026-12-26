@@ -3,7 +3,12 @@ import Fastify, { FastifyInstance } from 'fastify';
 import websocket from '@fastify/websocket';
 import { Pool } from 'pg';
 import { loadConfig, ServerConfig } from './config.js';
-import { MessageDispatcher, PacketUpPayload } from './dispatch/MessageDispatcher.js';
+import {
+  MessageDispatcher,
+  PacketUpPayload,
+  ReachFailedWsPayload,
+} from './dispatch/MessageDispatcher.js';
+import { InMemoryLeaseStore, LeaseStore, RedisLeaseStore } from './leases/RedisLeaseStore.js';
 import { InMemoryMailboxStore, MailboxStore, PostgresMailbox } from './mailbox/PostgresMailbox.js';
 import { FcmNotifier, PushNotifier } from './push/FcmNotifier.js';
 import {
@@ -20,6 +25,7 @@ export interface RelayServerInstance {
   app: FastifyInstance;
   socketManager: SocketManager;
   mailboxStore: MailboxStore;
+  leaseStore: LeaseStore;
   directoryStore: DirectoryStore;
   pushNotifier: PushNotifier;
   dispatcher: MessageDispatcher;
@@ -28,15 +34,21 @@ export interface RelayServerInstance {
 }
 
 export async function createRelayServer(
-  config: ServerConfig = loadConfig(),
+  configOverrides: Partial<ServerConfig> = {},
 ): Promise<RelayServerInstance> {
+  const config: ServerConfig = { ...loadConfig(), ...configOverrides };
   const pool = config.databaseUrl ? new Pool({ connectionString: config.databaseUrl }) : null;
   const mailboxStore: MailboxStore = pool ? new PostgresMailbox(pool) : new InMemoryMailboxStore();
   const directoryStore: DirectoryStore = pool
     ? new PostgresDirectoryStore(pool)
     : new InMemoryDirectoryStore();
+  const leaseStore: LeaseStore = config.redisUrl
+    ? new RedisLeaseStore(config.redisUrl, config.leaseTtlSec)
+    : new InMemoryLeaseStore(config.leaseTtlSec);
+
   await mailboxStore.init();
   await directoryStore.init();
+  await leaseStore.init();
 
   const socketManager = new SocketManager(config.originBridgeTtlSec);
   const pushNotifier = new FcmNotifier(config.fcmProjectId, config.fcmAccessToken);
@@ -45,6 +57,9 @@ export async function createRelayServer(
     mailboxStore,
     pushNotifier,
     config.mailboxTtlSec,
+    leaseStore,
+    directoryStore,
+    config.bridgeDeliverTimeoutMs,
   );
 
   const app = Fastify({ logger: false });
@@ -81,6 +96,9 @@ export async function createRelayServer(
           socket.close(4001, res.error ?? 'Authentication failed');
           return;
         }
+        if (session.serverRoutingToken && session.ed25519PubHex) {
+          await leaseStore.registerPubKey(session.serverRoutingToken, session.ed25519PubHex);
+        }
         const fcmToken = typeof msg.fcmToken === 'string' ? msg.fcmToken : '';
         if (fcmToken && session.serverRoutingToken) {
           await pushNotifier.registerToken(session.serverRoutingToken, fcmToken);
@@ -105,6 +123,9 @@ export async function createRelayServer(
           const tags = Array.isArray(msg.destTags) ? msg.destTags.map(String) : [];
           const subscribed = socketManager.setSubscriptions(session, tags);
           const nowSec = Math.floor(Date.now() / 1000);
+          if (session.serverRoutingToken && subscribed.length > 0) {
+            await leaseStore.bindTags(session.serverRoutingToken, subscribed, config.tagBindingTtlSec, nowSec);
+          }
           const pending = await mailboxStore.drainByDestTags(subscribed, nowSec);
           for (const entry of pending) {
             socketManager.sendJson(session, {
@@ -124,10 +145,18 @@ export async function createRelayServer(
         }
 
         case 'BRIDGE_STATUS': {
+          const prevGwId = session.gwId;
           const active = Boolean(msg.active);
           const gwId = typeof msg.gwId === 'string' ? msg.gwId : undefined;
           const acceptsFiles = Boolean(msg.acceptsFiles);
-          socketManager.setBridgeStatus(session, active, gwId, acceptsFiles);
+          const ok = socketManager.setBridgeStatus(session, active, gwId, acceptsFiles);
+          if (!ok) {
+            socketManager.sendJson(session, { type: 'ERROR', error: 'Invalid or already claimed gwId' });
+            break;
+          }
+          if (!session.bridgeActive && prevGwId) {
+            await dispatcher.handleBridgeDisconnected(prevGwId);
+          }
           socketManager.sendJson(session, {
             type: 'BRIDGE_STATUS_ACK',
             active: session.bridgeActive,
@@ -151,13 +180,31 @@ export async function createRelayServer(
           break;
         }
 
+        case 'REACH_FAILED': {
+          const outcome = await dispatcher.handleReachFailed(session, msg as unknown as ReachFailedWsPayload);
+          if (!outcome.ok) {
+            socketManager.sendJson(session, { type: 'ERROR', error: outcome.error });
+          } else {
+            socketManager.sendJson(session, {
+              type: 'REACH_FAILED_ACK',
+              msgId: String(msg.msgId ?? '').toLowerCase(),
+              action: outcome.action,
+            });
+          }
+          break;
+        }
+
         default:
           socketManager.sendJson(session, { type: 'ERROR', error: `Unsupported WS frame type: ${type}` });
       }
     });
 
     socket.on('close', () => {
+      const closedGwId = session.bridgeActive ? session.gwId : null;
       socketManager.removeSession(session);
+      if (closedGwId) {
+        void dispatcher.handleBridgeDisconnected(closedGwId);
+      }
     });
   });
 
@@ -165,6 +212,7 @@ export async function createRelayServer(
     const nowSec = Math.floor(Date.now() / 1000);
     socketManager.pruneExpiredOrigins(nowSec);
     void mailboxStore.pruneExpired(nowSec);
+    void leaseStore.pruneExpired(nowSec);
   }, 60_000);
   pruneTimer.unref();
 
@@ -172,6 +220,7 @@ export async function createRelayServer(
     app,
     socketManager,
     mailboxStore,
+    leaseStore,
     directoryStore,
     pushNotifier,
     dispatcher,
@@ -181,7 +230,9 @@ export async function createRelayServer(
     },
     async close(): Promise<void> {
       clearInterval(pruneTimer);
+      dispatcher.close();
       await app.close();
+      await leaseStore.close();
       await mailboxStore.close();
     },
   };

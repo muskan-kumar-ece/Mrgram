@@ -71,6 +71,19 @@ data class ReachLeasePayload(
     }
 }
 
+data class ReachFailedPayload(
+    val msgId: ByteArray, // 16 bytes
+    val gwId: String,
+    val destTag: ByteArray, // 12 bytes
+    val reason: String,
+) {
+    init {
+        require(msgId.size == 16) { "msgId must be 16 bytes" }
+        require(destTag.size == 12) { "destTag must be 12 bytes" }
+        require(reason.length <= 64) { "reason exceeds 64 chars" }
+    }
+}
+
 data class QrContactPayload(
     val v: Int = MrGramPacket.PROTOCOL_VERSION,
     val uid: ByteArray, // 16 bytes

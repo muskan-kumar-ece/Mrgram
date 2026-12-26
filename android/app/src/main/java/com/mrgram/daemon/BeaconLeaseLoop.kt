@@ -9,6 +9,7 @@ import com.mrgram.core.protocol.Priority
 import com.mrgram.core.protocol.RouteHint
 import com.mrgram.data.local.dao.SeenPacketDao
 import com.mrgram.data.local.entities.BridgeConfigEntity
+import com.mrgram.data.local.entities.GatewayEntity
 import com.mrgram.data.local.entities.SeenPacketEntity
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicLong
@@ -16,9 +17,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Loop 2 controller managing GW_BEACON generation (30s interval when Bridge eligible)
- * and immediate policy-driven cutoff when Bridge Mode = OFF, battery < batteryFloor,
- * or cellular daily cap is exceeded.
+ * Loop 2 controller managing:
+ * - GW_BEACON generation (30s interval when Bridge eligible) + immediate policy cutoff
+ * - REACH_LEASE cadence (3m interval or Bridge change when offline with active gateway_table entry)
  */
 @Singleton
 class BeaconLeaseLoop @Inject constructor(
@@ -26,6 +27,41 @@ class BeaconLeaseLoop @Inject constructor(
 ) {
     private val seqCounter = AtomicLong(0L)
     private val random = SecureRandom()
+
+    private var lastLeasedGwId: String? = null
+    private var lastLeasedHops: Int = -1
+    private var lastLeaseSentAtMs: Long = 0L
+
+    @Synchronized
+    fun selectLeaseGatewayToAnnounce(
+        bestGateway: GatewayEntity?,
+        cloudConnected: Boolean,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+        nowMs: Long = nowSec * 1000L,
+    ): GatewayEntity? {
+        if (cloudConnected || bestGateway == null || bestGateway.expiresAt <= nowSec) {
+            return null
+        }
+        val elapsedMs = nowMs - lastLeaseSentAtMs
+        val sameGw = bestGateway.gwId == lastLeasedGwId && bestGateway.hopCount == lastLeasedHops
+        if (sameGw && elapsedMs < LEASE_INTERVAL_MS) return null
+        if (!sameGw && lastLeaseSentAtMs > 0L && elapsedMs < MIN_SWITCH_DEBOUNCE_MS) return null
+        return bestGateway
+    }
+
+    @Synchronized
+    fun recordLeaseEmitted(gwId: String, hopCount: Int, nowMs: Long = System.currentTimeMillis()) {
+        lastLeasedGwId = gwId
+        lastLeasedHops = hopCount
+        lastLeaseSentAtMs = nowMs
+    }
+
+    @Synchronized
+    fun resetLeaseTracking() {
+        lastLeasedGwId = null
+        lastLeasedHops = -1
+        lastLeaseSentAtMs = 0L
+    }
 
     fun evaluatePolicy(
         config: BridgeConfigEntity,
@@ -96,7 +132,10 @@ class BeaconLeaseLoop @Inject constructor(
 
     companion object {
         const val BEACON_INTERVAL_MS = 30_000L
+        const val LEASE_INTERVAL_MS = 180_000L
+        const val MIN_SWITCH_DEBOUNCE_MS = 5_000L
         const val DEFAULT_BEACON_TTL_SEC = 90
+        const val DEFAULT_LEASE_TTL_SEC = 600
         const val DEFAULT_MAX_HOPS = 4
 
         fun gwIdFromNodeHex(ephemeralNodeHex: String): String =

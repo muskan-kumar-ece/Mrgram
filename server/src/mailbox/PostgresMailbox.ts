@@ -13,6 +13,7 @@ export interface MailboxStore {
   init(): Promise<void>;
   enqueue(entry: MailboxEntry): Promise<boolean>;
   drainByDestTags(destTags: string[], nowSec: number): Promise<MailboxEntry[]>;
+  deleteByMsgId(msgId: string): Promise<boolean>;
   pruneExpired(nowSec: number): Promise<number>;
   count(): Promise<number>;
   close(): Promise<void>;
@@ -48,6 +49,10 @@ export class InMemoryMailboxStore implements MailboxStore {
     }
     out.sort((a, b) => a.createdAt - b.createdAt);
     return out;
+  }
+
+  async deleteByMsgId(msgId: string): Promise<boolean> {
+    return this.rows.delete(msgId.toLowerCase());
   }
 
   async pruneExpired(nowSec: number): Promise<number> {
@@ -123,6 +128,11 @@ export class PostgresMailbox implements MailboxStore {
         createdAt: Number(row.created_at),
       }))
       .sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  async deleteByMsgId(msgId: string): Promise<boolean> {
+    const res = await this.pool.query(`DELETE FROM mailbox_queue WHERE msg_id = $1`, [msgId.toLowerCase()]);
+    return (res.rowCount ?? 0) > 0;
   }
 
   async pruneExpired(nowSec: number): Promise<number> {

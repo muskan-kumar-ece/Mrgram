@@ -18,12 +18,15 @@ import {
 import {
   decodeGwBeacon,
   decodeMrGramPacket,
+  decodeReachFailed,
+  decodeReachLease,
   encodeGwBeacon,
   encodeMrGramPacket,
   encodePacketAad,
   encodeQrContact,
   encodeQrContactUnsigned,
   encodeQrUri,
+  encodeReachFailed,
   encodeReachLease,
   encodeReachLeaseUnsigned,
 } from '../src/protocol/cbor.js';
@@ -33,6 +36,7 @@ const e2ee = JSON.parse(readFileSync(resolve(vectorsDir, 'e2ee_vectors.json'), '
 const tags = JSON.parse(readFileSync(resolve(vectorsDir, 'tag_rotation_vectors.json'), 'utf8'));
 const cbor = JSON.parse(readFileSync(resolve(vectorsDir, 'cbor_packets.json'), 'utf8'));
 const srvAuth = JSON.parse(readFileSync(resolve(vectorsDir, 'server_auth_vectors.json'), 'utf8'));
+const step5 = JSON.parse(readFileSync(resolve(vectorsDir, 'step5_bridge_vectors.json'), 'utf8'));
 
 describe('MrGram v1 shared test vectors (TypeScript)', () => {
   it('derives deterministic Alice & Bob identities from BIP-39 mnemonics', () => {
@@ -201,5 +205,46 @@ describe('MrGram v1 shared test vectors (TypeScript)', () => {
     const b = deriveIdentityFromMnemonic(e2ee.identities.bob.mnemonic);
     const zeroPub = new Uint8Array(32);
     expect(() => deriveSharedRendezvousSecret(a.x25519Priv, zeroPub, a.uid, b.uid)).toThrow();
+  });
+
+  it('matches Step 5 BRIDGE_DELIVER, REACH_FAILED, and decodeReachLease parity vectors', () => {
+    const signedLease = hexToBytes(cbor.reach_lease_payload.signed_cbor_hex);
+    const decodedLease = decodeReachLease(signedLease);
+    expect(decodedLease.gw_id).toBe(cbor.reach_lease_payload.gw_id);
+    expect(decodedLease.hop_distance).toBe(cbor.reach_lease_payload.hop_distance);
+
+    const rf = step5.reach_failed_payload;
+    const rfEncoded = encodeReachFailed({
+      msg_id: hexToBytes(rf.msg_id_hex),
+      gw_id: rf.gw_id,
+      dest_tag: hexToBytes(rf.dest_tag_hex),
+      reason: rf.reason,
+    });
+    expect(bytesToHex(rfEncoded)).toBe(rf.cbor_hex);
+    const rfDecoded = decodeReachFailed(rfEncoded);
+    expect(rfDecoded.gw_id).toBe(rf.gw_id);
+    expect(rfDecoded.reason).toBe(rf.reason);
+
+    for (const item of step5.packets) {
+      const encoded = encodeMrGramPacket({
+        v: item.v,
+        type: item.type,
+        packet_id: hexToBytes(item.packet_id_hex),
+        msg_id: hexToBytes(item.msg_id_hex),
+        priority: item.priority,
+        hop_count: item.hop_count,
+        hop_limit: item.hop_limit,
+        created_at: item.created_at,
+        expires_at: item.expires_at,
+        copies_left: item.copies_left,
+        dest_tag: hexToBytes(item.dest_tag_hex),
+        route_hint: item.route_hint,
+        pow_nonce: item.pow_nonce,
+        payload_ciphertext: hexToBytes(item.payload_ciphertext_hex),
+      });
+      expect(bytesToHex(encoded), item.name).toBe(item.cbor_hex);
+      const decoded = decodeMrGramPacket(encoded);
+      expect(bytesToHex(encodeMrGramPacket(decoded)), item.name).toBe(item.cbor_hex);
+    }
   });
 });

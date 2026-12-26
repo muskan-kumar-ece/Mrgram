@@ -5,6 +5,8 @@ import { createRelayServer, RelayServerInstance } from '../src/index.js';
 import {
   encodeMrGramPacket,
   encodePacketAad,
+  encodeReachLease,
+  encodeReachLeaseUnsigned,
   PacketType,
   RouteHint,
 } from '../src/protocol/cbor.js';
@@ -458,5 +460,234 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
     conn.ws.send(JSON.stringify({ type: 'PING', pad: 'x'.repeat(130 * 1024) }));
     const closed = await closeInfo;
     expect(closed.code).toBe(1009);
+  });
+
+  it('Step 5 Scenario 3: verifies REACH_LEASE, routes BRIDGE_DELIVER, prevents hijack/replay, and fails over via REACH_FAILED -> Mailbox', async () => {
+    server = await createRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      mailboxTtlSec: 72 * 3600,
+      originBridgeTtlSec: 900,
+      leaseTtlSec: 600,
+      bridgeDeliverTimeoutMs: 5_000,
+    });
+    const addr = await server.start();
+    const wsUrl = addr.replace(/^http/, 'ws') + '/ws';
+
+    const senderA = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('000102030405060708090a0b0c0d0e0f')));
+    const targetD = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('101112131415161718191a1b1c1d1e1f')));
+    const g1Id = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('202122232425262728292a2b2c2d2e2f')));
+    const g2Id = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('303132333435363738393a3b3c3d3e3f')));
+    const g3Id = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('404142434445464748494a4b4c4d4e4f')));
+    const evilId = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('505152535455565758595a5b5c5d5e5f')));
+
+    const sharedAD = deriveSharedRendezvousSecret(senderA.x25519Priv, targetD.x25519Pub, senderA.uid, targetD.uid);
+    const tokenD = deriveServerRoutingToken(targetD.ed25519Pub);
+    const tokDHex = bytesToHex(tokenD);
+    const leaseTagD = tokenD.subarray(0, 12);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const destTagAD = deriveDestTag(sharedAD, nowSec);
+
+    // 1) Target D goes online briefly to bind 48h rotating tags & register pubkey, then goes offline
+    const preD = await authenticateClient(wsUrl, targetD, { fcmToken: 'fcm-target-d-step5' });
+    preD.ws.send(JSON.stringify({ type: 'SUBSCRIBE_TAGS', destTags: [bytesToHex(destTagAD)] }));
+    const subAck = await preD.nextMsg();
+    expect(subAck.type).toBe('SUBSCRIBED');
+    await preD.close();
+
+    // Connect Bridges G1, G2, G3
+    const connG1 = await authenticateClient(wsUrl, g1Id, { gwId: 'gw-zone-a', bridgeActive: true });
+    const connG2 = await authenticateClient(wsUrl, g2Id, { gwId: 'gw-zone-b-1', bridgeActive: true });
+    const connG3 = await authenticateClient(wsUrl, g3Id, { gwId: 'gw-zone-b-2', bridgeActive: true });
+
+    // Anti-hijack: evil identity cannot claim active gwId 'gw-zone-b-1'
+    const evilConn = await connectWs(wsUrl);
+    const evilCh = await evilConn.nextMsg();
+    const evilTok = bytesToHex(deriveServerRoutingToken(evilId.ed25519Pub));
+    evilConn.ws.send(
+      JSON.stringify({
+        type: 'AUTH_RESPONSE',
+        serverRoutingToken: evilTok,
+        ed25519Pub: bytesToHex(evilId.ed25519Pub),
+        nonce: evilCh.nonce,
+        gwId: 'gw-zone-b-1',
+        bridgeActive: true,
+        sig: bytesToHex(signEd25519(evilId.ed25519Priv, buildWsAuthPayload(String(evilCh.nonce), evilTok, 'gw-zone-b-1'))),
+      }),
+    );
+    const hijackErr = await evilConn.nextMsg();
+    expect(hijackErr.type).toBe('AUTH_ERROR');
+    await evilConn.close();
+
+    const makeLeaseBytes = (
+      signerPriv: Uint8Array,
+      gwId: string,
+      hopDistance: number,
+      issuedAt: number,
+      expiresAt: number,
+    ) => {
+      const unsigned = encodeReachLeaseUnsigned({
+        server_routing_token: tokenD,
+        gw_id: gwId,
+        hop_distance: hopDistance,
+        issued_at: issuedAt,
+        expires_at: expiresAt,
+      });
+      const leaseBytes = encodeReachLease({
+        server_routing_token: tokenD,
+        gw_id: gwId,
+        hop_distance: hopDistance,
+        issued_at: issuedAt,
+        expires_at: expiresAt,
+        target_sig: signEd25519(signerPriv, unsigned),
+      });
+      return encodeMrGramPacket({
+        v: 1,
+        type: PacketType.REACH_LEASE,
+        packet_id: randomBytes(16),
+        msg_id: randomBytes(16),
+        priority: 1,
+        hop_count: hopDistance,
+        hop_limit: 7,
+        created_at: issuedAt,
+        expires_at: expiresAt,
+        copies_left: 1,
+        dest_tag: leaseTagD,
+        route_hint: RouteHint.GATEWAY_UP,
+        pow_nonce: 0,
+        payload_ciphertext: leaseBytes,
+      });
+    };
+
+    // Forged signature rejected
+    const forgedLease = makeLeaseBytes(evilId.ed25519Priv, 'gw-zone-b-1', 1, nowSec, nowSec + 600);
+    connG2.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(forgedLease).toString('base64url') }));
+    const sigErr = await connG2.nextMsg();
+    expect(sigErr.type).toBe('ERROR');
+    expect(String(sigErr.error)).toContain('signature');
+
+    // Register valid leases through G3 (hop=2) and G2 (hop=1) -> top-2 kept with G2 prioritized
+    const leaseG3 = makeLeaseBytes(targetD.ed25519Priv, 'gw-zone-b-2', 2, nowSec, nowSec + 600);
+    connG3.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(leaseG3).toString('base64url') }));
+    expect((await connG3.nextMsg()).stage).toBe('LEASE_REGISTERED');
+
+    const leaseG2 = makeLeaseBytes(targetD.ed25519Priv, 'gw-zone-b-1', 1, nowSec, nowSec + 600);
+    connG2.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(leaseG2).toString('base64url') }));
+    expect((await connG2.nextMsg()).stage).toBe('LEASE_REGISTERED');
+
+    // Replaying identical stale issued_at rejected
+    connG2.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(leaseG2).toString('base64url') }));
+    const replayErr = await connG2.nextMsg();
+    expect(replayErr.type).toBe('ERROR');
+
+    // 2) Scenario 3 Dual-Bridge delivery: G1 uploads MSG -> BRIDGE_DELIVER on G2 -> D returns ACK -> RETURN_ACK on G1
+    const msgId = randomBytes(16);
+    const aad = encodePacketAad({ v: 1, type: PacketType.MSG, msg_id: msgId, dest_tag: destTagAD, created_at: nowSec });
+    const sealed = sealXChaCha20(sharedAD, randomBytes(24), utf8ToBytes('Dual-bridge ping'), aad);
+    const pktUp = encodeMrGramPacket({
+      v: 1,
+      type: PacketType.MSG,
+      packet_id: randomBytes(16),
+      msg_id: msgId,
+      priority: 2,
+      hop_count: 1,
+      hop_limit: 7,
+      created_at: nowSec,
+      expires_at: nowSec + 3600,
+      copies_left: 1,
+      dest_tag: destTagAD,
+      route_hint: RouteHint.GATEWAY_UP,
+      pow_nonce: 0,
+      payload_ciphertext: sealed,
+    });
+    connG1.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(pktUp).toString('base64url') }));
+    const upAck = await connG1.nextMsg();
+    expect(upAck.type).toBe('UPLOAD_ACK');
+    expect(upAck.deliveredToSocket).toBe(true);
+
+    const g2Down = await connG2.nextMsg();
+    expect(g2Down.type).toBe('PACKET_DOWN');
+    expect(g2Down.reason).toBe('BRIDGE_DELIVER');
+    expect(g2Down.leaseTag).toBe(bytesToHex(leaseTagD));
+    expect(g2Down.gwId).toBe('gw-zone-b-1');
+
+    // G2 uploads Target D's return ACK -> RETURN_ACK reaches G1
+    const ackBytes = encodeMrGramPacket({
+      v: 1,
+      type: PacketType.ACK,
+      packet_id: randomBytes(16),
+      msg_id: msgId,
+      priority: 1,
+      hop_count: 1,
+      hop_limit: 7,
+      created_at: nowSec,
+      expires_at: nowSec + 3600,
+      copies_left: 1,
+      dest_tag: destTagAD,
+      route_hint: RouteHint.GATEWAY_DOWN,
+      pow_nonce: 0,
+      payload_ciphertext: new Uint8Array([4]),
+    });
+    connG2.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(ackBytes).toString('base64url') }));
+    expect((await connG2.nextMsg()).type).toBe('UPLOAD_ACK');
+    const returnAck = await connG1.nextMsg();
+    expect(returnAck.type).toBe('PACKET_DOWN');
+    expect(returnAck.reason).toBe('RETURN_ACK');
+    expect(returnAck.msgId).toBe(bytesToHex(msgId));
+
+    // 3) Dual-lease failover + REACH_FAILED -> Mailbox fallback
+    const msgId2 = randomBytes(16);
+    const pktUp2 = encodeMrGramPacket({
+      v: 1,
+      type: PacketType.MSG,
+      packet_id: randomBytes(16),
+      msg_id: msgId2,
+      priority: 2,
+      hop_count: 1,
+      hop_limit: 7,
+      created_at: nowSec,
+      expires_at: nowSec + 3600,
+      copies_left: 1,
+      dest_tag: destTagAD,
+      route_hint: RouteHint.GATEWAY_UP,
+      pow_nonce: 0,
+      payload_ciphertext: sealed,
+    });
+    connG1.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(pktUp2).toString('base64url') }));
+    expect((await connG1.nextMsg()).type).toBe('UPLOAD_ACK');
+    expect((await connG2.nextMsg()).reason).toBe('BRIDGE_DELIVER');
+
+    // G2 reports REACH_FAILED -> Server fails over to 2nd lease (gw-zone-b-2 = G3) without touching mailbox!
+    connG2.ws.send(JSON.stringify({ type: 'REACH_FAILED', msgId: bytesToHex(msgId2), gwId: 'gw-zone-b-1', reason: 'TARGET_UNREACHABLE' }));
+    const rfAck1 = await connG2.nextMsg();
+    expect(rfAck1.action).toBe('RETRIED_BACKUP');
+    expect(await server.mailboxStore.count()).toBe(0);
+
+    const g3Down = await connG3.nextMsg();
+    expect(g3Down.type).toBe('PACKET_DOWN');
+    expect(g3Down.reason).toBe('BRIDGE_DELIVER');
+    expect(g3Down.gwId).toBe('gw-zone-b-2');
+
+    // G3 also reports REACH_FAILED -> falls back cleanly to Mailbox + FCM wakeup
+    connG3.ws.send(JSON.stringify({ type: 'REACH_FAILED', msgId: bytesToHex(msgId2), gwId: 'gw-zone-b-2', reason: 'TARGET_UNREACHABLE' }));
+    const rfAck2 = await connG3.nextMsg();
+    expect(rfAck2.action).toBe('MAILBOX_FALLBACK');
+    expect(await server.mailboxStore.count()).toBe(1);
+    expect((await server.leaseStore.getActiveLeases(tokDHex, nowSec)).length).toBe(0);
+
+    // D reconnects online & drains queued mailbox message
+    const onlineD2 = await authenticateClient(wsUrl, targetD);
+    onlineD2.ws.send(JSON.stringify({ type: 'SUBSCRIBE_TAGS', destTags: [bytesToHex(destTagAD)] }));
+    const drained = await onlineD2.nextMsg();
+    expect(drained.type).toBe('PACKET_DOWN');
+    expect(drained.reason).toBe('MAILBOX_DRAIN');
+    expect(drained.msgId).toBe(bytesToHex(msgId2));
+    expect((await onlineD2.nextMsg()).drainedCount).toBe(1);
+    expect(await server.mailboxStore.count()).toBe(0);
+
+    await connG1.close();
+    await connG2.close();
+    await connG3.close();
+    await onlineD2.close();
   });
 });

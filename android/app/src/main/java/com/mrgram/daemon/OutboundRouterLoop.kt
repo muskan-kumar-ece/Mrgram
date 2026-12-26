@@ -89,6 +89,48 @@ class OutboundRouterLoop(
             return RoutingDecision(targets = emptyList(), isUnicast = false, jitterDelayMs = 0L)
         }
 
+        // 0a. REACH_LEASE (GATEWAY_UP): route strictly upstream via active gateway_table (never neighbor_routes, never flood)
+        if (item.packetType == PacketType.REACH_LEASE) {
+            if (bestGateway != null && bestGateway.expiresAt > nowSec) {
+                val gwNextHop = eligible.firstOrNull {
+                    it.bluetoothAddress == bestGateway.nextHopPeerId ||
+                        it.ephemeralNodeId == bestGateway.nextHopPeerId
+                }
+                if (gwNextHop != null) {
+                    return RoutingDecision(targets = listOf(gwNextHop), isUnicast = true, jitterDelayMs = 0L)
+                }
+            }
+            return RoutingDecision(targets = emptyList(), isUnicast = false, jitterDelayMs = 0L)
+        }
+
+        // 0b. BRIDGE_DELIVER (GATEWAY_DOWN): route strictly downstream via fresh neighbor_routes[leaseTag] (never flood)
+        if (item.packetType == PacketType.BRIDGE_DELIVER) {
+            if (neighborRoute != null && (nowSec - neighborRoute.lastSeenAt) <= routeTtlSec) {
+                val nextHop = eligible.firstOrNull {
+                    it.bluetoothAddress == neighborRoute.nextHopPeerId ||
+                        it.ephemeralNodeId == neighborRoute.nextHopPeerId
+                }
+                if (nextHop != null) {
+                    return RoutingDecision(targets = listOf(nextHop), isUnicast = true, jitterDelayMs = 0L)
+                }
+            }
+            return RoutingDecision(targets = emptyList(), isUnicast = false, jitterDelayMs = 0L)
+        }
+
+        // 0c. REACH_FAILED: reverse unicast back up ack:<msgId> toward origin Bridge G2 (never flood)
+        if (item.packetType == PacketType.REACH_FAILED) {
+            if (neighborRoute != null && (nowSec - neighborRoute.lastSeenAt) <= routeTtlSec) {
+                val nextHop = eligible.firstOrNull {
+                    it.bluetoothAddress == neighborRoute.nextHopPeerId ||
+                        it.ephemeralNodeId == neighborRoute.nextHopPeerId
+                }
+                if (nextHop != null) {
+                    return RoutingDecision(targets = listOf(nextHop), isUnicast = true, jitterDelayMs = 0L)
+                }
+            }
+            return RoutingDecision(targets = emptyList(), isUnicast = false, jitterDelayMs = 0L)
+        }
+
         val allowUnicast = !item.forceFlood &&
             item.priority != Priority.SOS_FLARE &&
             item.packetType != PacketType.SOS_FLARE &&

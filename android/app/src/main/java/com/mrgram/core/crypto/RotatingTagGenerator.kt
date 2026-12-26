@@ -25,6 +25,19 @@ object RotatingTagGenerator {
         }.toSet()
     }
 
+    fun forwardWindowTags(
+        sharedRendezvousSecret: ByteArray,
+        unixTimeSec: Long,
+        pastHours: Long = 1L,
+        futureHours: Long = 48L,
+    ): List<String> {
+        val baseWindow = Math.floorDiv(unixTimeSec, TAG_WINDOW_SECONDS)
+        return (-pastHours..futureHours).map { delta ->
+            val windowBytes = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(baseWindow + delta).array()
+            HexUtils.toHex(CryptoManager.hmacSha256(sharedRendezvousSecret, windowBytes).copyOf(TAG_LENGTH_BYTES))
+        }
+    }
+
     fun matches(sharedRendezvousSecret: ByteArray, candidateTag: ByteArray, unixTimeSec: Long): Boolean {
         if (candidateTag.size != TAG_LENGTH_BYTES) return false
         val candidateHex = HexUtils.toHex(candidateTag)

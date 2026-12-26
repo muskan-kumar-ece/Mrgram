@@ -112,6 +112,45 @@ class CborCodecVectorsTest {
             val decoded = CborCodec.decodePacket(encoded)
             assertEquals("round-trip for $name", row.getString("cbor_hex"), HexUtils.toHex(CborCodec.encodePacket(decoded)))
         }
+
+        val step5Json = loadJson("step5_bridge_vectors.json")
+        val rf = step5Json.getJSONObject("reach_failed_payload")
+        val rfPayload = ReachFailedPayload(
+            msgId = HexUtils.fromHex(rf.getString("msg_id_hex")),
+            gwId = rf.getString("gw_id"),
+            destTag = HexUtils.fromHex(rf.getString("dest_tag_hex")),
+            reason = rf.getString("reason"),
+        )
+        val rfEncoded = CborCodec.encodeReachFailed(rfPayload)
+        assertEquals(rf.getString("cbor_hex"), HexUtils.toHex(rfEncoded))
+        val rfDecoded = CborCodec.decodeReachFailed(rfEncoded)
+        assertEquals(rf.getString("gw_id"), rfDecoded.gwId)
+        assertEquals(rf.getString("reason"), rfDecoded.reason)
+
+        val step5Packets = step5Json.getJSONArray("packets")
+        for (i in 0 until step5Packets.length()) {
+            val row = step5Packets.getJSONObject(i)
+            val name = row.getString("name")
+            val pkt = MrGramPacket(
+                v = row.getInt("v"),
+                type = PacketType.fromCode(row.getInt("type")),
+                packetId = HexUtils.fromHex(row.getString("packet_id_hex")),
+                msgId = HexUtils.fromHex(row.getString("msg_id_hex")),
+                priority = row.getInt("priority"),
+                hopCount = row.getInt("hop_count"),
+                hopLimit = row.getInt("hop_limit"),
+                createdAt = row.getLong("created_at"),
+                expiresAt = row.getLong("expires_at"),
+                copiesLeft = row.getInt("copies_left"),
+                destTag = HexUtils.fromHex(row.getString("dest_tag_hex")),
+                routeHint = RouteHint.fromCode(row.getInt("route_hint")),
+                powNonce = row.getLong("pow_nonce"),
+                payloadCiphertext = HexUtils.fromHex(row.getString("payload_ciphertext_hex")),
+            )
+            val encoded = CborCodec.encodePacket(pkt)
+            assertEquals("CBOR hex for $name", row.getString("cbor_hex"), HexUtils.toHex(encoded))
+            assertEquals("round-trip for $name", row.getString("cbor_hex"), HexUtils.toHex(CborCodec.encodePacket(CborCodec.decodePacket(encoded))))
+        }
     }
 
     @Test(expected = IllegalArgumentException::class)

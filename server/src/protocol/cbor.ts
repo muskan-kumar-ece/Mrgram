@@ -59,6 +59,13 @@ export interface ReachLeasePayload {
   target_sig: Uint8Array; // 64B
 }
 
+export interface ReachFailedPayload {
+  msg_id: Uint8Array; // 16B
+  gw_id: string;
+  dest_tag: Uint8Array; // 12B
+  reason: string;
+}
+
 export interface QrContactPayload {
   v: number;
   uid: Uint8Array; // 16B
@@ -185,6 +192,69 @@ export function encodeReachLease(p: ReachLeasePayload): Uint8Array {
     [5, p.target_sig],
   ]);
   return encode(m, CANONICAL_OPTIONS);
+}
+
+export function decodeReachLease(bytes: Uint8Array): ReachLeasePayload {
+  const m = decode(bytes, CANONICAL_OPTIONS) as Map<number, unknown>;
+  if (!(m instanceof Map)) throw new Error('Expected CBOR map for REACH_LEASE');
+  const payload: ReachLeasePayload = {
+    server_routing_token: m.get(0) as Uint8Array,
+    gw_id: m.get(1) as string,
+    hop_distance: m.get(2) as number,
+    issued_at: m.get(3) as number,
+    expires_at: m.get(4) as number,
+    target_sig: m.get(5) as Uint8Array,
+  };
+  if (!(payload.server_routing_token instanceof Uint8Array) || payload.server_routing_token.length !== 16) {
+    throw new Error('server_routing_token must be 16 bytes');
+  }
+  if (typeof payload.gw_id !== 'string' || payload.gw_id.length === 0) {
+    throw new Error('gw_id must be a non-empty string');
+  }
+  if (!Number.isInteger(payload.hop_distance) || payload.hop_distance < 0) {
+    throw new Error('hop_distance must be non-negative integer');
+  }
+  if (!Number.isInteger(payload.issued_at) || !Number.isInteger(payload.expires_at)) {
+    throw new Error('issued_at and expires_at must be integers');
+  }
+  if (!(payload.target_sig instanceof Uint8Array) || payload.target_sig.length !== 64) {
+    throw new Error('target_sig must be 64 bytes');
+  }
+  return payload;
+}
+
+export function encodeReachFailed(p: ReachFailedPayload): Uint8Array {
+  const m = new Map<number, unknown>([
+    [0, p.msg_id],
+    [1, p.gw_id],
+    [2, p.dest_tag],
+    [3, p.reason],
+  ]);
+  return encode(m, CANONICAL_OPTIONS);
+}
+
+export function decodeReachFailed(bytes: Uint8Array): ReachFailedPayload {
+  const m = decode(bytes, CANONICAL_OPTIONS) as Map<number, unknown>;
+  if (!(m instanceof Map)) throw new Error('Expected CBOR map for REACH_FAILED');
+  const payload: ReachFailedPayload = {
+    msg_id: m.get(0) as Uint8Array,
+    gw_id: m.get(1) as string,
+    dest_tag: m.get(2) as Uint8Array,
+    reason: m.get(3) as string,
+  };
+  if (!(payload.msg_id instanceof Uint8Array) || payload.msg_id.length !== 16) {
+    throw new Error('msg_id must be 16 bytes');
+  }
+  if (typeof payload.gw_id !== 'string') {
+    throw new Error('gw_id must be a string');
+  }
+  if (!(payload.dest_tag instanceof Uint8Array) || payload.dest_tag.length !== 12) {
+    throw new Error('dest_tag must be 12 bytes');
+  }
+  if (typeof payload.reason !== 'string') {
+    throw new Error('reason must be a string');
+  }
+  return payload;
 }
 
 export function encodeQrContactUnsigned(p: Omit<QrContactPayload, 'sig'>): Uint8Array {

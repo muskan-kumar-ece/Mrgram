@@ -181,6 +181,7 @@ class ThreePhoneEndToEndQaTest {
                         }
                         is IncomingPacketResult.GatewayBeaconReceived -> Unit
                         is IncomingPacketResult.AckApplied, IncomingPacketResult.Dropped -> Unit
+                        else -> Unit
                     }
                 }
             }

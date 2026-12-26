@@ -67,8 +67,11 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE is_channel = 1 ORDER BY timestamp DESC")
     fun observeAllChannelDesc(): Flow<List<MessageEntity>>
 
-    @Query("SELECT * FROM messages WHERE status IN ('QUEUED', 'RELAYED') AND is_channel = 0 AND sender_id = :myUid ORDER BY timestamp ASC")
+    @Query("SELECT * FROM messages WHERE status IN ('QUEUED', 'RELAYED', 'AT_BRIDGE') AND is_channel = 0 AND sender_id = :myUid ORDER BY timestamp ASC")
     suspend fun getPendingOutbound(myUid: String): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE msg_id = :msgId LIMIT 1")
+    fun observeById(msgId: String): Flow<MessageEntity?>
 
     @Query("SELECT * FROM messages WHERE msg_id = :msgId LIMIT 1")
     suspend fun getById(msgId: String): MessageEntity?

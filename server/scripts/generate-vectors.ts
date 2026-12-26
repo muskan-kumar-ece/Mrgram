@@ -25,6 +25,7 @@ import {
   encodeQrContact,
   encodeQrContactUnsigned,
   encodeQrUri,
+  encodeReachFailed,
   encodeReachLease,
   encodeReachLeaseUnsigned,
   PacketType,
@@ -409,8 +410,86 @@ writeFileSync(
   JSON.stringify(serverAuthVectors, null, 2) + '\n',
 );
 
+const reachFailedPayload = {
+  msg_id: msgId,
+  gw_id: 'bridge-g2',
+  dest_tag: bobToken.subarray(0, 12),
+  reason: 'TARGET_UNREACHABLE',
+};
+const reachFailedPayloadBytes = encodeReachFailed(reachFailedPayload);
+const bridgeDeliverPacket = {
+  v: 1,
+  type: PacketType.BRIDGE_DELIVER,
+  packet_id: hexToBytes('d1d2d3d4d5d6d7d8e1e2e3e4e5e6e7e8'),
+  msg_id: msgId,
+  priority: 2,
+  hop_count: 0,
+  hop_limit: 7,
+  created_at: createdAt,
+  expires_at: expiresAt,
+  copies_left: 1,
+  dest_tag: bobToken.subarray(0, 12),
+  route_hint: RouteHint.GATEWAY_DOWN,
+  pow_nonce: 0,
+  payload_ciphertext: encodeMrGramPacket(samplePackets[0].packet),
+};
+const reachFailedPacket = {
+  v: 1,
+  type: PacketType.REACH_FAILED,
+  packet_id: hexToBytes('e1e2e3e4e5e6e7e8f1f2f3f4f5f6f7f8'),
+  msg_id: msgId,
+  priority: 1,
+  hop_count: 0,
+  hop_limit: 6,
+  created_at: createdAt + 10,
+  expires_at: createdAt + 130,
+  copies_left: 1,
+  dest_tag: bobToken.subarray(0, 12),
+  route_hint: RouteHint.GATEWAY_UP,
+  pow_nonce: 0,
+  payload_ciphertext: reachFailedPayloadBytes,
+};
+
+const step5Vectors = {
+  description: 'MrGram v1 Step 5 Dual-Bridge BRIDGE_DELIVER and REACH_FAILED canonical CBOR vectors',
+  reach_failed_payload: {
+    msg_id_hex: bytesToHex(reachFailedPayload.msg_id),
+    gw_id: reachFailedPayload.gw_id,
+    dest_tag_hex: bytesToHex(reachFailedPayload.dest_tag),
+    reason: reachFailedPayload.reason,
+    cbor_hex: bytesToHex(reachFailedPayloadBytes),
+  },
+  packets: [
+    { name: 'BRIDGE_DELIVER', packet: bridgeDeliverPacket },
+    { name: 'REACH_FAILED', packet: reachFailedPacket },
+  ].map(({ name, packet }) => ({
+    name,
+    v: packet.v,
+    type: packet.type,
+    packet_id_hex: bytesToHex(packet.packet_id),
+    msg_id_hex: bytesToHex(packet.msg_id),
+    priority: packet.priority,
+    hop_count: packet.hop_count,
+    hop_limit: packet.hop_limit,
+    created_at: packet.created_at,
+    expires_at: packet.expires_at,
+    copies_left: packet.copies_left,
+    dest_tag_hex: bytesToHex(packet.dest_tag),
+    route_hint: packet.route_hint,
+    pow_nonce: packet.pow_nonce,
+    payload_ciphertext_hex: bytesToHex(packet.payload_ciphertext),
+    cbor_hex: bytesToHex(encodeMrGramPacket(packet)),
+  })),
+};
+
+writeFileSync(
+  resolve(outDir, 'step5_bridge_vectors.json'),
+  JSON.stringify(step5Vectors, null, 2) + '\n',
+);
+
 console.log('Generated shared test-vectors/ successfully:');
 console.log(' - e2ee_vectors.json');
 console.log(' - tag_rotation_vectors.json');
 console.log(' - cbor_packets.json');
 console.log(' - server_auth_vectors.json');
+console.log(' - step5_bridge_vectors.json');

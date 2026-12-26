@@ -339,11 +339,11 @@ Use this matrix during QA and before declaring any milestone complete:
 > **Instructions for Agents:** Update this table immediately when any task or step passes its exit gate. On resume or restart, read this table first to know the exact ground truth.
 
 ```yaml
-current_phase: "Step 4.1 Audit Hardening PASSED (TS 11/11, Android 62/62, 23M APK); Physical 4-Phone QA Ready via scripts/qa_4phone_step4_gate.sh"
-active_step: "Step 4 — Cloud Relay Server & Single-Bridge Flow ([~] Automated Scenario 2 Pass — Hardened S4-H1..S4-H6)"
-next_exact_task: "Run physical 4-phone Scenario 2 QA via scripts/qa_4phone_step4_gate.sh (with 4 Android phones) or plan Step 5 (Dual-Bridge Reachability Leases & Route Trace)"
-blocking_issues: "Physical 4-phone BLE/LAN radio check cannot execute inside remote sandbox (0 ADB devices)"
-last_verified_gate: "Step 4 + Step 4.1 Hardening PASSED (2026-12-25): Server Vitest 11/11 + tsc typecheck/build, Android Gradle 62/62 (0 failures/errors/skipped), assembleDebug app-debug.apk (23M)"
+current_phase: "Step 5 Automated Scenario 3 Gate PASSED (TS 13/13, Android 67/67, 23M APK); Physical 5-Phone QA Ready via scripts/qa_5phone_step5_gate.sh"
+active_step: "Step 5 — Dual-Bridge Reachability Leases & Route Trace ([~] Automated Scenario 3 Pass)"
+next_exact_task: "Audit Step 5 or run physical 5-phone Scenario 3 QA via scripts/qa_5phone_step5_gate.sh, then plan Step 6 (Total Blackout DTN Store-Carry-Forward)"
+blocking_issues: "Physical 4/5-phone BLE/LAN radio check cannot execute inside remote sandbox (0 ADB devices)"
+last_verified_gate: "Step 5 Automated Gate PASSED (2026-12-26): Server Vitest 13/13 (incl. Scenario 3 & REACH_FAILED) + tsc build, Android Gradle 67/67 (0 failures/errors/skipped, incl. Step5DualBridgeTest, FivePhoneScenario3QaTest, Step5ViewModelsTest), app-debug.apk (23M)"
 ```
 
 | Step | Title | Target Screens | Status | Verified Date | Notes / Commit Ref |
@@ -351,8 +351,8 @@ last_verified_gate: "Step 4 + Step 4.1 Hardening PASSED (2026-12-25): Server Vit
 | **Step 1** | Crypto Core, Test Vectors, SQLite & Onboarding | `S1`, `S2`, `S3`, `S7` (Backup), `S9` | `[~] Automated Pass (Hardened)` | 2026-12-22 | Commit `5901a02` — TS 7/7, Android 29/29 |
 | **Step 2** | Foreground Service & 1-Hop BLE Chat | `GlobalStrip`, `BottomNav`, `S4`, `S6`, `S8` | `[~] Automated Pass (Hardened)` | 2026-12-22 | Commit `82331b7` — TS 7/7, Android 41/41 |
 | **Step 3** | Multi-Hop Mesh, Crowd Channels & SOS | `S5`, `S10` | `[~] Simulated 3-Phone QA Pass` | 2026-12-25 | Commit `c1a86a7` — TS 7/7, Android 51/51 (`ThreePhoneEndToEndQaTest`) |
-| **Step 4** | Cloud Relay Server & Single-Bridge Flow | `S6` (Bridge Quotas), `S8`, `S7`, `S9` | `[~] Automated Scenario 2 Pass` | 2026-12-25 | TS 10/10 (`relay.test.ts`), Android 59/59 (`FourPhoneScenario2QaTest`, `Step4BridgeTest`, `MIGRATION_2_3`), `app-debug.apk` built |
-| **Step 5** | Dual-Bridge Reachability Leases & Route Trace | `S8` (5-Stage Ticks), `S11` | `[ ] Pending` | — | — |
+| **Step 4** | Cloud Relay Server & Single-Bridge Flow | `S6` (Bridge Quotas), `S8`, `S7`, `S9` | `[~] Automated Scenario 2 Pass (Hardened)` | 2026-12-25 | Commit `8d92495` — TS 11/11, Android 62/62 (`FourPhoneScenario2QaTest`, `Step4BridgeTest`, `S4-H1..S4-H6`) |
+| **Step 5** | Dual-Bridge Reachability Leases & Route Trace | `S8` (5-Stage Ticks), `S11` | `[~] Automated Scenario 3 Pass` | 2026-12-26 | TS 13/13 (`relay.test.ts` Scenario 3 + failover), Android 67/67 (`Step5DualBridgeTest`, `FivePhoneScenario3QaTest`, `Step5ViewModelsTest`), `app-debug.apk` (23M) |
 | **Step 6** | Total Blackout DTN Store-Carry-Forward | `S4`, `S6` (DTN Stats), `S8` | `[ ] Pending` | — | — |
 | **Step 7** | Wi-Fi Direct Files, Thumbnails & Opus Voice | `S8`, `S11` (Chunk Resume) | `[ ] Pending` | — | — |
 | **Step 8** | Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa | `S7`, `S12` | `[ ] Pending` | — | — |

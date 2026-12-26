@@ -127,6 +127,25 @@ object CborCodec {
         )
     }
 
+    fun encodeReachFailed(p: ReachFailedPayload): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to p.msgId,
+            1 to p.gwId,
+            2 to p.destTag,
+            3 to p.reason,
+        )
+    )
+
+    fun decodeReachFailed(bytes: ByteArray): ReachFailedPayload {
+        val m = decodeMap(bytes)
+        return ReachFailedPayload(
+            msgId = m.requireBytes(0),
+            gwId = m.requireString(1),
+            destTag = m.requireBytes(2),
+            reason = m.requireString(3),
+        )
+    }
+
     fun encodeQrContactUnsigned(
         v: Int,
         uid: ByteArray,

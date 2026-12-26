@@ -3,6 +3,7 @@ package com.mrgram.data.repo
 import com.mrgram.core.crypto.CryptoManager
 import com.mrgram.core.crypto.HexUtils
 import com.mrgram.core.protocol.CborCodec
+import com.mrgram.core.protocol.DeliveryStatus
 import com.mrgram.daemon.DaemonController
 import com.mrgram.daemon.DirectMessageEngine
 import com.mrgram.data.local.dao.ContactDao
@@ -44,6 +45,8 @@ class ChatRepository @Inject constructor(
     fun observeContact(userId: String): Flow<ContactEntity?> = contactDao.observeById(userId)
 
     fun observeMessages(chatId: String): Flow<List<MessageEntity>> = messageDao.observeForChat(chatId)
+
+    fun observeMessage(msgId: String): Flow<MessageEntity?> = messageDao.observeById(msgId)
 
     suspend fun getContact(userId: String): ContactEntity? = contactDao.getById(userId)
 
@@ -112,6 +115,24 @@ class ChatRepository @Inject constructor(
         }
         daemonController.enqueueRoutedFrame(frame)
         return frame.msgId
+    }
+
+    suspend fun retryMessage(
+        msgId: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): Result<Unit> = runCatching {
+        val myUid = identityRepository.getIdentity()?.uid ?: error("Identity missing")
+        val msg = messageDao.getById(msgId) ?: error("Message not found")
+        require(!msg.isChannel) { "Channel broadcasts cannot be manually retried" }
+        require(msg.senderId == myUid) { "Only outbound messages can be retried" }
+        require(DeliveryStatus.fromNameOrDefault(msg.status) != DeliveryStatus.DELIVERED) {
+            "Message already delivered"
+        }
+        val frame = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            directMessageEngine.buildWireBytesForMessage(msg, nowSec)
+        } ?: error("Contact keys missing for retry")
+        directMessageEngine.recordManualRetryTrace(msgId, nowSec)
+        daemonController.enqueueRoutedFrame(frame)
     }
 
     suspend fun markChatRead(chatId: String) {

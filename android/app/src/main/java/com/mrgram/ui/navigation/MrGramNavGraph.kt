@@ -9,6 +9,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.mrgram.ui.screens.MainShellScreen
 import com.mrgram.ui.screens.S10SosFlareScreen
+import com.mrgram.ui.screens.S11RouteTraceSheet
 import com.mrgram.ui.screens.S1WelcomeScreen
 import com.mrgram.ui.screens.S2PermissionsScreen
 import com.mrgram.ui.screens.S3PresetScreen
@@ -144,11 +145,8 @@ fun MrGramNavGraph(
         composable(
             route = Routes.S11_ROUTE_TRACE,
             arguments = listOf(navArgument("msgId") { type = NavType.StringType }),
-        ) { backStack ->
-            val msgId = backStack.arguments?.getString("msgId").orEmpty()
-            StepPlaceholderScreen(
-                title = "Route Trace (S11)",
-                subtitle = "Message ID: ${msgId.take(12)}… — Full chronological hop timeline & file chunk resume sheet arrive in Step 5 / Step 7.",
+        ) {
+            S11RouteTraceSheet(
                 onBack = { navController.popBackStack() },
             )
         }

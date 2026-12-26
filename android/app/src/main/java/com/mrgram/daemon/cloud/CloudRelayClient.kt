@@ -36,6 +36,9 @@ data class CloudDownPacket(
     val msgId: String,
     val destTag: String,
     val reason: String,
+    val leaseTag: String = "",
+    val hopDistance: Int = 0,
+    val gwId: String = "",
 )
 
 data class UploadAckResult(
@@ -151,6 +154,23 @@ class CloudRelayClient @Inject constructor(
                 .toString()
             scope.launch { activeSocket?.sendText(payload) }
         }
+    }
+
+    fun sendReachFailed(
+        msgIdHex: String,
+        gwId: String,
+        destTagHex: String = "",
+        reason: String = "TARGET_UNREACHABLE",
+    ) {
+        if (!_isAuthenticated.value) return
+        val payload = JSONObject()
+            .put("type", "REACH_FAILED")
+            .put("msgId", msgIdHex)
+            .put("gwId", gwId)
+            .put("destTag", destTagHex)
+            .put("reason", reason)
+            .toString()
+        scope.launch { activeSocket?.sendText(payload) }
     }
 
     suspend fun uploadPacket(
@@ -344,6 +364,9 @@ class CloudRelayClient @Inject constructor(
                         msgId = json.optString("msgId", ""),
                         destTag = json.optString("destTag", ""),
                         reason = json.optString("reason", "DIRECT_WS"),
+                        leaseTag = json.optString("leaseTag", ""),
+                        hopDistance = json.optInt("hopDistance", 0),
+                        gwId = json.optString("gwId", ""),
                     )
                 )
             }

@@ -14,6 +14,7 @@ export interface ClientSession {
   authenticated: boolean;
   challengeNonce: string;
   serverRoutingToken: string | null;
+  ed25519PubHex: string | null;
   gwId: string | null;
   bridgeActive: boolean;
   bridgeAcceptsFiles: boolean;
@@ -38,6 +39,8 @@ interface OriginBridgeEntry {
   expiresAtSec: number;
 }
 
+const GW_ID_REGEX = /^[a-zA-Z0-9_-]{3,48}$/;
+
 export class SocketManager {
   private readonly allSessions = new Set<ClientSession>();
   private readonly sessionsByToken = new Map<string, Set<ClientSession>>();
@@ -54,6 +57,7 @@ export class SocketManager {
       authenticated: false,
       challengeNonce: randomBytes(16).toString('hex'),
       serverRoutingToken: null,
+      ed25519PubHex: null,
       gwId: null,
       bridgeActive: false,
       bridgeAcceptsFiles: false,
@@ -99,6 +103,7 @@ export class SocketManager {
 
     session.authenticated = true;
     session.serverRoutingToken = expectedToken;
+    session.ed25519PubHex = bytesToHex(edPub);
     session.lastSeenMs = Date.now();
 
     let tokenSet = this.sessionsByToken.get(expectedToken);
@@ -109,7 +114,12 @@ export class SocketManager {
     tokenSet.add(session);
 
     if (gwId.length > 0) {
-      this.setBridgeStatus(session, Boolean(msg.bridgeActive), gwId, Boolean(msg.bridgeAcceptsFiles));
+      const gwOk = this.setBridgeStatus(session, Boolean(msg.bridgeActive), gwId, Boolean(msg.bridgeAcceptsFiles));
+      if (!gwOk) {
+        this.removeSession(session);
+        session.authenticated = false;
+        return { ok: false, error: 'Invalid or already claimed gwId' };
+      }
     }
     return { ok: true };
   }
@@ -125,7 +135,7 @@ export class SocketManager {
     session.subscribedTags.clear();
 
     const cleanTags: string[] = [];
-    for (const raw of destTags.slice(0, 512)) {
+    for (const raw of destTags.slice(0, 4096)) {
       const tag = raw.trim().toLowerCase();
       if (!/^[0-9a-f]{24}$/.test(tag)) continue;
       session.subscribedTags.add(tag);
@@ -145,11 +155,29 @@ export class SocketManager {
     active: boolean,
     gwId?: string,
     acceptsFiles: boolean = false,
-  ): void {
+  ): boolean {
+    const cleanGwId = (gwId ?? session.gwId ?? '').trim().slice(0, 48);
+    if (cleanGwId.length > 0 && !GW_ID_REGEX.test(cleanGwId)) {
+      return false;
+    }
+
+    // Prevent another identity session from hijacking an active gwId
+    if (active && cleanGwId.length > 0) {
+      const holder = this.bridgeByGwId.get(cleanGwId);
+      if (
+        holder &&
+        holder !== session &&
+        holder.socket.readyState === 1 &&
+        holder.serverRoutingToken !== session.serverRoutingToken
+      ) {
+        return false;
+      }
+    }
+
     if (session.gwId && this.bridgeByGwId.get(session.gwId) === session) {
       this.bridgeByGwId.delete(session.gwId);
     }
-    const cleanGwId = (gwId ?? session.gwId ?? '').trim().slice(0, 48);
+
     if (active && cleanGwId.length > 0) {
       session.gwId = cleanGwId;
       session.bridgeActive = true;
@@ -160,6 +188,15 @@ export class SocketManager {
       session.bridgeActive = false;
       session.bridgeAcceptsFiles = false;
     }
+    return true;
+  }
+
+  getActiveBridgeSession(gwId: string): ClientSession | null {
+    const session = this.bridgeByGwId.get(gwId.trim());
+    if (!session || !session.authenticated || !session.bridgeActive || session.socket.readyState !== 1) {
+      return null;
+    }
+    return session;
   }
 
   getSubscribersForTag(destTagHex: string): ClientSession[] {

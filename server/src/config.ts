@@ -2,10 +2,14 @@ export interface ServerConfig {
   host: string;
   port: number;
   databaseUrl?: string;
+  redisUrl?: string;
   fcmProjectId?: string;
   fcmAccessToken?: string;
   mailboxTtlSec: number;
   originBridgeTtlSec: number;
+  leaseTtlSec: number;
+  bridgeDeliverTimeoutMs: number;
+  tagBindingTtlSec: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -13,9 +17,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host: env.HOST ?? '0.0.0.0',
     port: Number(env.PORT ?? 3000),
     databaseUrl: env.DATABASE_URL?.trim() || undefined,
+    redisUrl: env.REDIS_URL?.trim() || undefined,
     fcmProjectId: env.FCM_PROJECT_ID?.trim() || undefined,
     fcmAccessToken: env.FCM_ACCESS_TOKEN?.trim() || undefined,
     mailboxTtlSec: Number(env.MAILBOX_TTL_SEC ?? 72 * 3600),
     originBridgeTtlSec: Number(env.ORIGIN_BRIDGE_TTL_SEC ?? 15 * 60),
+    leaseTtlSec: Number(env.LEASE_TTL_SEC ?? 600),
+    bridgeDeliverTimeoutMs: Number(env.BRIDGE_DELIVER_TIMEOUT_MS ?? 15_000),
+    tagBindingTtlSec: Number(env.TAG_BINDING_TTL_SEC ?? 48 * 3600),
   };
 }
