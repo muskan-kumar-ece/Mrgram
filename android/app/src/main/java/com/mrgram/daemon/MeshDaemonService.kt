@@ -104,6 +104,7 @@ class MeshDaemonService : Service() {
     @Volatile private var configLoaded = false
     @Volatile private var lastBridgeAdvertising = false
     @Volatile private var lastSentBridgeStatus: Triple<String, Boolean, Boolean>? = null
+    @Volatile private var lastSyncedTags: List<String>? = null
 
     private val btStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -196,9 +197,11 @@ class MeshDaemonService : Service() {
                 meshRepository.setCloudConnected(connected)
                 if (!connected) {
                     lastSentBridgeStatus = null
+                    lastSyncedTags = null
                 }
                 evaluateBridgePolicyNow()
                 if (connected) {
+                    pushRecoverySubscriptionsIfChanged(force = false)
                     val myUid = identityDao.getIdentity()?.uid
                     val bat = telemetryProvider.readSnapshot().batteryPct
                     serviceScope.launch {
@@ -208,8 +211,8 @@ class MeshDaemonService : Service() {
                             isMeteredCellular = isMeteredCellular,
                             cloudRelayClient = cloudRelayClient,
                         )
+                        requestFlush()
                     }
-                    requestFlush()
                 } else if (droppedOffline) {
                     emitReachLeaseIfDue()
                 }
@@ -239,9 +242,8 @@ class MeshDaemonService : Service() {
         // Keep Cloud Relay subscribed to paired contacts' rotating dest_tags (48h DTN recovery + 48h forward)
         serviceScope.launch {
             contactDao.observeAll().collectLatest { contacts ->
-                val tags = directMessageEngine.collectRecoverySubscribedDestTags()
+                pushRecoverySubscriptionsIfChanged(force = true)
                 val tokens = contacts.mapNotNull { it.serverRoutingToken }
-                cloudRelayClient.updateSubscriptions(tags)
                 cloudRelayClient.queryPresence(tokens)
             }
         }
@@ -313,7 +315,7 @@ class MeshDaemonService : Service() {
                 dtnSyncLoop.pruneExpired()
                 bridgeRepository.resetDailyQuotaIfNewDay()
                 if (cloudRelayClient.isAuthenticated.value) {
-                    cloudRelayClient.updateSubscriptions(directMessageEngine.collectRecoverySubscribedDestTags())
+                    pushRecoverySubscriptionsIfChanged(force = false)
                     cloudRelayClient.queryPresence(contactDao.getAllSnapshot().mapNotNull { it.serverRoutingToken })
                     connectivityWatcher.flushOnCloudAuthenticated(
                         myUid = identityDao.getIdentity()?.uid,
@@ -507,6 +509,12 @@ class MeshDaemonService : Service() {
                 }
             }
             is IncomingPacketResult.DtnBundleReceived -> {
+                val msgIdHex = HexUtils.toHex(result.packet.msgId)
+                val packetIdHex = HexUtils.toHex(result.packet.packetId)
+                if (dtnSyncLoop.hasRecentlyUploaded(msgIdHex)) {
+                    dtnSyncLoop.consumeUploadedBundle(packetIdHex, msgIdHex, result.packet.expiresAt)
+                    return
+                }
                 if (cloudRelayClient.isAuthenticated.value &&
                     BridgeGatekeeper.canRelayToServer(
                         pkt = result.packet,
@@ -519,6 +527,7 @@ class MeshDaemonService : Service() {
                 ) {
                     val uploaded = cloudRelayClient.uploadPacket(result.rawBytes)
                     if (uploaded != null) {
+                        dtnSyncLoop.consumeUploadedBundle(packetIdHex, msgIdHex, result.packet.expiresAt)
                         bridgeRepository.recordTransitRelayUsage(result.rawBytes.size, isMeteredCellular)
                         return
                     }
@@ -703,6 +712,7 @@ class MeshDaemonService : Service() {
                 cloudConnected = true,
             )
             val tags = directMessageEngine.collectRecoverySubscribedDestTags()
+            lastSyncedTags = tags
             val tokens = contactDao.getAllSnapshot().mapNotNull { it.serverRoutingToken }
             cloudRelayClient.connect(
                 serverUrl = cfg.serverUrl,
@@ -712,6 +722,15 @@ class MeshDaemonService : Service() {
                 destTags = tags,
                 contactTokens = tokens,
             )
+        }
+    }
+
+    private suspend fun pushRecoverySubscriptionsIfChanged(force: Boolean = false) {
+        if (!cloudRelayClient.isAuthenticated.value) return
+        val tags = directMessageEngine.collectRecoverySubscribedDestTags()
+        if (force || tags != lastSyncedTags) {
+            lastSyncedTags = tags
+            cloudRelayClient.updateSubscriptions(tags)
         }
     }
 
@@ -899,12 +918,13 @@ class MeshDaemonService : Service() {
                 if (!loopsActive || !isBluetoothEnabled()) return@launch
             }
             val reqBytes = dtnSyncLoop.buildBloomReqIfDue(peer, localNodeBytes) ?: return@launch
-            gattTransport.sendBatch(
+            val sent = gattTransport.sendBatch(
                 deviceAddress = peer.bluetoothAddress,
                 payloads = listOf(reqBytes),
                 awaitFirstNotifyMs = DTN_SYNC_FIRST_NOTIFY_MS,
                 awaitIdleAfterNotifyMs = DTN_SYNC_IDLE_NOTIFY_MS,
             )
+            dtnSyncLoop.recordSyncTransportResult(peer, succeeded = sent > 0)
         }
     }
 
@@ -1212,7 +1232,7 @@ class MeshDaemonService : Service() {
         private const val OUTBOUND_SWEEP_INTERVAL_MS = 15_000L
         private const val AT_BRIDGE_RETRY_BACKOFF_MS = 60_000L
         private const val DTN_TIE_BREAK_DELAY_MS = 1_500L
-        private const val DTN_SYNC_FIRST_NOTIFY_MS = 2_000L
-        private const val DTN_SYNC_IDLE_NOTIFY_MS = 450L
+        private const val DTN_SYNC_FIRST_NOTIFY_MS = 3_000L
+        private const val DTN_SYNC_IDLE_NOTIFY_MS = 1_200L
     }
 }

@@ -71,7 +71,7 @@ class DtnSyncLoop(
     )
 
     private val dtnMutex = Mutex()
-    private val lastSyncedMs = ConcurrentHashMap<String, Long>()
+    private val peerCooldownUntilMs = ConcurrentHashMap<String, Long>()
     private val lastInboundReqMs = ConcurrentHashMap<String, Long>()
     private val recentlyUploadedMsgIds = LinkedHashMap<String, Long>()
     private val syncSeqGen = AtomicLong(1L)
@@ -90,6 +90,11 @@ class DtnSyncLoop(
             if (iter.next().value <= nowSec) {
                 iter.remove()
             }
+        }
+        val cutoffMs = nowSec * 1000L - COOLDOWN_PRUNE_AGE_MS
+        if (cutoffMs > 0L) {
+            peerCooldownUntilMs.entries.removeIf { it.value < cutoffMs }
+            lastInboundReqMs.entries.removeIf { it.value < cutoffMs }
         }
     }
 
@@ -221,7 +226,7 @@ class DtnSyncLoop(
         if (!force && !isCooldownElapsedLocked(peer.ephemeralNodeId, peer.bluetoothAddress, nowMs)) {
             return@withLock null
         }
-        markPeerSyncedLocked(peer.ephemeralNodeId, peer.bluetoothAddress, nowMs)
+        markPeerCooldownLocked(peer.ephemeralNodeId, peer.bluetoothAddress, nowMs + syncCooldownMs)
         val items = scanValidLocked(nowSec)
         val totalBytes = items.sumOf { it.entity.byteSize.toLong() }
         val payload = buildBloomSyncPayloadLocked(
@@ -231,6 +236,21 @@ class DtnSyncLoop(
         )
         val reqPkt = wrapControlPacket(PacketType.BLOOM_REQ, payload, nowSec)
         CborCodec.encodePacket(reqPkt)
+    }
+
+    /**
+     * Adjusts peer cooldown based on actual BLE transport outcome (`S6.1-H4`):
+     * failed GATT handshakes drop from 60s lockout down to a short 5s retry backoff.
+     */
+    suspend fun recordSyncTransportResult(
+        peer: NearbyPeer,
+        succeeded: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        dtnMutex.withLock {
+            val nextAllowed = if (succeeded) nowMs + syncCooldownMs else nowMs + FAILED_RETRY_BACKOFF_MS
+            markPeerCooldownLocked(peer.ephemeralNodeId, peer.bluetoothAddress, nextAllowed)
+        }
     }
 
     /**
@@ -253,7 +273,7 @@ class DtnSyncLoop(
             return@withLock null
         }
         lastInboundReqMs[antiSpamKey] = nowMs
-        markPeerSyncedLocked(peerNodeHex, fromPeerAddress, nowMs)
+        markPeerCooldownLocked(peerNodeHex, fromPeerAddress, nowMs + syncCooldownMs)
 
         val items = scanValidLocked(nowSec)
         val totalBytes = items.sumOf { it.entity.byteSize.toLong() }
@@ -280,7 +300,7 @@ class DtnSyncLoop(
         if (resPkt.type != PacketType.BLOOM_RES || resPkt.expiresAt <= nowSec) return@withLock emptyList()
         val res = runCatching { CborCodec.decodeBloomSync(resPkt.payloadCiphertext) }.getOrNull() ?: return@withLock emptyList()
         val peerNodeHex = res.senderNodeId.takeIf { it.size == 6 }?.let { HexUtils.toHex(it) }
-        markPeerSyncedLocked(peerNodeHex, fromPeerAddress, nowMs)
+        markPeerCooldownLocked(peerNodeHex, fromPeerAddress, nowMs + syncCooldownMs)
 
         val items = scanValidLocked(nowSec)
         selectTransfersForPeerLocked(items, res, nowSec)
@@ -300,6 +320,17 @@ class DtnSyncLoop(
             }.getOrNull() ?: row.rawPacketBlob
             dtnOutboxDao.upsert(row.copy(copiesLeft = next, rawPacketBlob = updatedBlob))
         }
+    }
+
+    /**
+     * Returns true if msg_id was already uploaded to Cloud Relay during this session window (`S6.1-H1`).
+     */
+    suspend fun hasRecentlyUploaded(
+        msgIdHex: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): Boolean = dtnMutex.withLock {
+        pruneExpiredLocked(nowSec)
+        msgIdHex in recentlyUploadedMsgIds
     }
 
     /**
@@ -338,32 +369,34 @@ class DtnSyncLoop(
         }
     }
 
-    fun isSyncDueForPeer(
+    suspend fun isSyncDueForPeer(
         peerNodeId: String,
         peerAddress: String,
         nowMs: Long = System.currentTimeMillis(),
-    ): Boolean = isCooldownElapsedLocked(peerNodeId, peerAddress, nowMs)
+    ): Boolean = dtnMutex.withLock {
+        isCooldownElapsedLocked(peerNodeId, peerAddress, nowMs)
+    }
 
     private fun isCooldownElapsedLocked(
         peerNodeId: String,
         peerAddress: String,
         nowMs: Long,
     ): Boolean {
-        val byNode = lastSyncedMs[peerNodeId] ?: 0L
-        val byAddr = lastSyncedMs[peerAddress] ?: 0L
-        return (nowMs - maxOf(byNode, byAddr)) >= syncCooldownMs
+        val untilNode = peerCooldownUntilMs[peerNodeId] ?: 0L
+        val untilAddr = peerCooldownUntilMs[peerAddress] ?: 0L
+        return nowMs >= maxOf(untilNode, untilAddr)
     }
 
-    private fun markPeerSyncedLocked(
+    private fun markPeerCooldownLocked(
         peerNodeId: String?,
         peerAddress: String,
-        nowMs: Long,
+        untilMs: Long,
     ) {
         if (!peerNodeId.isNullOrBlank()) {
-            lastSyncedMs[peerNodeId] = nowMs
+            peerCooldownUntilMs[peerNodeId] = untilMs
         }
         if (peerAddress.isNotBlank()) {
-            lastSyncedMs[peerAddress] = nowMs
+            peerCooldownUntilMs[peerAddress] = untilMs
         }
     }
 
@@ -488,11 +521,13 @@ class DtnSyncLoop(
         const val DEFAULT_MAX_OUTBOX_BYTES = 8L * 1024L * 1024L
         const val DEFAULT_MAX_OUTBOX_BUNDLES = 250
         const val DEFAULT_SYNC_COOLDOWN_MS = 60_000L
+        const val FAILED_RETRY_BACKOFF_MS = 5_000L
         const val DEFAULT_INBOUND_FLOOD_FLOOR_MS = 10_000L
         const val DEFAULT_MAX_SYNC_BUNDLES = 16
         const val DEFAULT_DTN_COPIES_LEFT = 3
         const val SOS_DTN_COPIES_LEFT = 5
         const val DTN_TTL_SEC = 48L * 3600L
+        private const val COOLDOWN_PRUNE_AGE_MS = 3_600_000L
         private const val CONTROL_TTL_SEC = 120L
         private const val MAX_CLOCK_SKEW_SEC = 300L
         private const val MAX_RECENT_UPLOADED_IDS = 512

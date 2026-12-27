@@ -271,8 +271,11 @@ class GattTransport @Inject constructor(
             override fun onConnectionStateChange(gatt: BluetoothGatt?, status: Int, newState: Int) {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     connected.complete(false)
+                    mtuReady.complete(negotiatedMtu)
+                    servicesReady.complete(false)
                     pendingWrite.getAndSet(null)?.complete(false)
                     descriptorReady.complete(false)
+                    notifySignal.close()
                     return
                 }
                 when (newState) {

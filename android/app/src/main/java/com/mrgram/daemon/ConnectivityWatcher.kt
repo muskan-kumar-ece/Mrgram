@@ -40,10 +40,6 @@ class ConnectivityWatcher @Inject constructor(
         nowSec: Long = System.currentTimeMillis() / 1000L,
     ): Int {
         if (!cloudRelayClient.isAuthenticated.value) return 0
-        val recoveryTags = directMessageEngine.collectRecoverySubscribedDestTags(nowSec = nowSec)
-        if (recoveryTags.isNotEmpty()) {
-            cloudRelayClient.updateSubscriptions(recoveryTags)
-        }
         return flushBundles(
             myUid = myUid,
             batteryPct = batteryPct,
@@ -77,10 +73,21 @@ class ConnectivityWatcher @Inject constructor(
             }
 
             val msgIdHex = HexUtils.toHex(pkt.msgId)
-            val isOwnPacket = myUid != null && (
-                messageDao.getById(msgIdHex)?.senderId == myUid ||
-                    sosFlareDao.getById(msgIdHex)?.isMine == true
-                )
+            val ownMessage = if (myUid != null) messageDao.getById(msgIdHex) else null
+            val ownSos = if (myUid != null && ownMessage == null) sosFlareDao.getById(msgIdHex) else null
+            val isOwnPacket = (ownMessage?.senderId == myUid) || (ownSos?.isMine == true)
+
+            if (ownMessage != null && ownMessage.senderId == myUid) {
+                val stage = com.mrgram.core.protocol.DeliveryStatus.fromNameOrDefault(ownMessage.status)
+                if (stage.stage >= com.mrgram.core.protocol.DeliveryStatus.AT_SERVER.stage) {
+                    dtnSyncLoop.consumeUploadedBundle(bundle.packetId, msgIdHex, pkt.expiresAt, nowSec)
+                    continue
+                }
+            }
+            if (dtnSyncLoop.hasRecentlyUploaded(msgIdHex, nowSec)) {
+                dtnSyncLoop.consumeUploadedBundle(bundle.packetId, msgIdHex, pkt.expiresAt, nowSec)
+                continue
+            }
 
             if (!isOwnPacket) {
                 val cfg = bridgeRepository.getConfig()

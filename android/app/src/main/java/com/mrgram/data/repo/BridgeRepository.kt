@@ -5,6 +5,8 @@ import com.mrgram.data.local.dao.BridgeConfigDao
 import com.mrgram.data.local.entities.BridgeConfigEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -12,6 +14,8 @@ import javax.inject.Singleton
 class BridgeRepository @Inject constructor(
     private val bridgeConfigDao: BridgeConfigDao,
 ) {
+    private val configMutex = Mutex()
+
     fun observeConfig(): Flow<BridgeConfigEntity> =
         bridgeConfigDao.observeConfig().map { it ?: BridgeConfigEntity() }
 
@@ -19,26 +23,30 @@ class BridgeRepository @Inject constructor(
         bridgeConfigDao.getConfig() ?: BridgeConfigEntity()
 
     suspend fun applyStandardPreset() {
-        val current = getConfig()
-        bridgeConfigDao.upsert(
-            current.copy(
-                bridgeMode = BridgeMode.SOS_TEXT.name,
-                dailyCapMb = 25,
-                unlimitedOnWifi = true,
-                batteryFloorPct = 25,
-                onboardingDone = true,
+        configMutex.withLock {
+            val current = getConfig()
+            bridgeConfigDao.upsert(
+                current.copy(
+                    bridgeMode = BridgeMode.SOS_TEXT.name,
+                    dailyCapMb = 25,
+                    unlimitedOnWifi = true,
+                    batteryFloorPct = 25,
+                    onboardingDone = true,
+                )
             )
-        )
+        }
     }
 
     suspend fun applyStrictOfflinePreset() {
-        val current = getConfig()
-        bridgeConfigDao.upsert(
-            current.copy(
-                bridgeMode = BridgeMode.OFF.name,
-                onboardingDone = true,
+        configMutex.withLock {
+            val current = getConfig()
+            bridgeConfigDao.upsert(
+                current.copy(
+                    bridgeMode = BridgeMode.OFF.name,
+                    onboardingDone = true,
+                )
             )
-        )
+        }
     }
 
     suspend fun updateBridgeSettings(
@@ -50,19 +58,21 @@ class BridgeRepository @Inject constructor(
         wifiDirectAuto: Boolean? = null,
         serverUrl: String? = null,
     ) {
-        val c = getConfig()
-        val cleanUrl = serverUrl?.let { normalizeValidServerUrl(it) }
-        bridgeConfigDao.upsert(
-            c.copy(
-                bridgeMode = mode?.name ?: c.bridgeMode,
-                dailyCapMb = dailyCapMb?.coerceIn(10, 200) ?: c.dailyCapMb,
-                unlimitedOnWifi = unlimitedOnWifi ?: c.unlimitedOnWifi,
-                batteryFloorPct = batteryFloorPct?.coerceIn(10, 50) ?: c.batteryFloorPct,
-                codedPhyEnabled = codedPhyEnabled ?: c.codedPhyEnabled,
-                wifiDirectAuto = wifiDirectAuto ?: c.wifiDirectAuto,
-                serverUrl = cleanUrl ?: c.serverUrl,
+        configMutex.withLock {
+            val c = getConfig()
+            val cleanUrl = serverUrl?.let { normalizeValidServerUrl(it) }
+            bridgeConfigDao.upsert(
+                c.copy(
+                    bridgeMode = mode?.name ?: c.bridgeMode,
+                    dailyCapMb = dailyCapMb?.coerceIn(10, 200) ?: c.dailyCapMb,
+                    unlimitedOnWifi = unlimitedOnWifi ?: c.unlimitedOnWifi,
+                    batteryFloorPct = batteryFloorPct?.coerceIn(10, 50) ?: c.batteryFloorPct,
+                    codedPhyEnabled = codedPhyEnabled ?: c.codedPhyEnabled,
+                    wifiDirectAuto = wifiDirectAuto ?: c.wifiDirectAuto,
+                    serverUrl = cleanUrl ?: c.serverUrl,
+                )
             )
-        )
+        }
     }
 
     suspend fun saveServerUrl(rawUrl: String): Result<String> = runCatching {
@@ -87,24 +97,28 @@ class BridgeRepository @Inject constructor(
         isMeteredCellular: Boolean,
         nowSec: Long = System.currentTimeMillis() / 1000L,
     ) {
-        val c = getConfig()
-        val today = nowSec / 86_400L
-        val baseBytes = if (c.quotaDayEpoch == today) c.cellularBytesToday else 0L
-        val addedBytes = if (isMeteredCellular) byteCount.coerceAtLeast(0).toLong() else 0L
-        bridgeConfigDao.upsert(
-            c.copy(
-                helpedDeliverCount = c.helpedDeliverCount + 1,
-                cellularBytesToday = baseBytes + addedBytes,
-                quotaDayEpoch = today,
+        configMutex.withLock {
+            val c = getConfig()
+            val today = nowSec / 86_400L
+            val baseBytes = if (c.quotaDayEpoch == today) c.cellularBytesToday else 0L
+            val addedBytes = if (isMeteredCellular) byteCount.coerceAtLeast(0).toLong() else 0L
+            bridgeConfigDao.upsert(
+                c.copy(
+                    helpedDeliverCount = c.helpedDeliverCount + 1,
+                    cellularBytesToday = baseBytes + addedBytes,
+                    quotaDayEpoch = today,
+                )
             )
-        )
+        }
     }
 
     suspend fun resetDailyQuotaIfNewDay(nowSec: Long = System.currentTimeMillis() / 1000L) {
-        val c = getConfig()
-        val today = nowSec / 86_400L
-        if (c.quotaDayEpoch != today && c.cellularBytesToday != 0L) {
-            bridgeConfigDao.upsert(c.copy(cellularBytesToday = 0L, quotaDayEpoch = today))
+        configMutex.withLock {
+            val c = getConfig()
+            val today = nowSec / 86_400L
+            if (c.quotaDayEpoch != today && c.cellularBytesToday != 0L) {
+                bridgeConfigDao.upsert(c.copy(cellularBytesToday = 0L, quotaDayEpoch = today))
+            }
         }
     }
 }

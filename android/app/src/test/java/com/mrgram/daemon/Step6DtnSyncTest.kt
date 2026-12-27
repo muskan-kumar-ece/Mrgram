@@ -23,6 +23,10 @@ import com.mrgram.data.repo.ChatRepository
 import com.mrgram.data.repo.IdentityRepository
 import com.mrgram.data.repo.MeshRepository
 import com.mrgram.data.repo.QrPairResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -254,5 +258,78 @@ class Step6DtnSyncTest {
         assertEquals(1, uploadCalls)
         assertEquals(0, db.dtnOutboxDao().getAllSnapshot().size)
         assertEquals(1, bridgeRepo.getConfig().helpedDeliverCount)
+    }
+
+    @Test
+    fun `S6-1-H1 S6-1-H2 S6-1-H3 S6-1-H4 dedupes recently uploaded msgIds, skips AT_SERVER own bundles, serializes BridgeRepository, and rolls back failed GATT cooldowns`() = runTest {
+        val idRepo = IdentityRepository(db.identityDao(), FakeVault())
+        val alice = idRepo.createIdentity("Alice", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { it.toByte() }), nowEpochSec = 100L)
+        val bridgeRepo = BridgeRepository(db.bridgeConfigDao())
+        bridgeRepo.applyStandardPreset()
+
+        // 1) Concurrent BridgeRepository.recordTransitRelayUsage loses zero increments (S6.1-H3)
+        coroutineScope {
+            (1..20).map {
+                async(Dispatchers.Default) {
+                    bridgeRepo.recordTransitRelayUsage(1024, isMeteredCellular = true, nowSec = 100_000L)
+                }
+            }.awaitAll()
+        }
+        val cfg = bridgeRepo.getConfig()
+        assertEquals(20, cfg.helpedDeliverCount)
+        assertEquals(20L * 1024L, cfg.cellularBytesToday)
+
+        // 2) Failed GATT sync shrinks cooldown from 60s to 5s retry backoff, while success preserves 60s (S6.1-H4 + S6.1-H5)
+        val dtnSync = DtnSyncLoop(db.dtnOutboxDao())
+        val peer = NearbyPeer("112233445566", "AA:BB:CC:DD:EE:FF", -60, false, 0, 70_000_000L)
+        val req1 = dtnSync.buildBloomReqIfDue(peer, ByteArray(6) { 0x09 }, nowSec = 70_000L, nowMs = 70_000_000L)
+        assertNotNull(req1)
+        // Simulate GATT sendBatch failure (sent == 0)
+        dtnSync.recordSyncTransportResult(peer, succeeded = false, nowMs = 70_000_000L)
+        assertFalse(dtnSync.isSyncDueForPeer(peer.ephemeralNodeId, peer.bluetoothAddress, nowMs = 70_003_000L))
+        assertTrue(dtnSync.isSyncDueForPeer(peer.ephemeralNodeId, peer.bluetoothAddress, nowMs = 70_005_001L))
+        // Simulate success -> full 60s lockout
+        dtnSync.recordSyncTransportResult(peer, succeeded = true, nowMs = 70_005_001L)
+        assertFalse(dtnSync.isSyncDueForPeer(peer.ephemeralNodeId, peer.bluetoothAddress, nowMs = 70_030_000L))
+        assertTrue(dtnSync.isSyncDueForPeer(peer.ephemeralNodeId, peer.bluetoothAddress, nowMs = 70_066_000L))
+
+        // 3) hasRecentlyUploaded + ConnectivityWatcher skipping already AT_SERVER own message (S6.1-H1 & S6.1-H2)
+        val engine = DirectMessageEngine(db.identityDao(), db.contactDao(), db.messageDao(), db.seenPacketDao(), sosFlareDao = db.sosFlareDao(), dtnOutboxDao = db.dtnOutboxDao())
+        val watcher = ConnectivityWatcher(dtnSync, db.dtnOutboxDao(), db.messageDao(), db.sosFlareDao(), bridgeRepo, engine)
+        val peerDb = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), MrGramDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val peerIdRepo = IdentityRepository(peerDb.identityDao(), FakeVault())
+            peerIdRepo.createIdentity("Bob", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { (it + 16).toByte() }), nowEpochSec = 100L)
+            val chatRepo = ChatRepository(db.contactDao(), db.messageDao(), idRepo, engine, object : DaemonController {
+                override fun ensureMeshRunning() {}
+                override fun enqueueRoutedFrame(frame: OutboundFrame) {}
+                override fun isRunning() = true
+            }, MeshRepository(db.neighborRouteDao(), db.gatewayDao(), db.dtnOutboxDao()))
+            val bob = (chatRepo.pairFromQrUri(peerIdRepo.buildSignedQrUri(), 100L) as QrPairResult.Success).contact
+
+            val nowSec = 70_100L
+            val ownFrame = engine.prepareOutboundText(bob.userId, "Already uploaded via fast path", nowSec = nowSec)
+            assertTrue(dtnSync.parkLocalBundle(ownFrame.wireBytes, nowSec = nowSec))
+            engine.markAtServer(ownFrame.msgId, "Direct Upload", nowSec = nowSec + 1)
+
+            // Also test DtnBundleReceived direct upload dedup marker
+            val remoteMsgId = HexUtils.toHex(ByteArray(16) { 0x55 })
+            assertFalse(dtnSync.hasRecentlyUploaded(remoteMsgId, nowSec))
+            dtnSync.consumeUploadedBundle(HexUtils.toHex(ByteArray(16) { 0x66 }), remoteMsgId, nowSec + 3600L, nowSec)
+            assertTrue(dtnSync.hasRecentlyUploaded(remoteMsgId, nowSec + 10))
+
+            var uploadsAttempted = 0
+            val flushed = watcher.flushBundles(alice.uid, batteryPct = 90, isMeteredCellular = false, nowSec = nowSec + 2) {
+                uploadsAttempted++
+                true
+            }
+            assertEquals(0, flushed)
+            assertEquals(0, uploadsAttempted)
+            assertEquals(0, db.dtnOutboxDao().getAllSnapshot().size)
+        } finally {
+            peerDb.close()
+        }
     }
 }
