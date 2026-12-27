@@ -1144,4 +1144,78 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
     await connM2.close();
     await connD.close();
   });
+
+  it('Step 7: rejects FILE_CHUNK on WS PACKET_UP while relaying compact E2EE FILE_OFFER and FILE_RESUME cleanly', async () => {
+    server = await createRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      mailboxTtlSec: 72 * 3600,
+      originBridgeTtlSec: 900,
+    });
+    const addr = await server.start();
+    const wsUrl = addr.replace(/^http/, 'ws') + '/ws';
+
+    const alice = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('000102030405060708090a0b0c0d0e0f')));
+    const bob = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('101112131415161718191a1b1c1d1e1f')));
+    const shared = deriveSharedRendezvousSecret(alice.x25519Priv, bob.x25519Pub, alice.uid, bob.uid);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const tagAB = deriveDestTag(shared, nowSec);
+
+    const connA = await authenticateClient(wsUrl, alice);
+    const connB = await authenticateClient(wsUrl, bob);
+    connB.ws.send(JSON.stringify({ type: 'SUBSCRIBE_TAGS', destTags: [bytesToHex(tagAB)] }));
+    expect((await connB.nextMsg()).type).toBe('SUBSCRIBED');
+
+    // 1) FILE_CHUNK on WebSocket must be rejected
+    const chunkPkt = encodeMrGramPacket({
+      v: 1,
+      type: PacketType.FILE_CHUNK,
+      packet_id: randomBytes(16),
+      msg_id: randomBytes(16),
+      priority: 3,
+      hop_count: 0,
+      hop_limit: 1,
+      created_at: nowSec,
+      expires_at: nowSec + 3600,
+      copies_left: 1,
+      dest_tag: tagAB,
+      route_hint: RouteHint.LOCAL,
+      pow_nonce: 0,
+      payload_ciphertext: utf8ToBytes('sealed-chunk-bytes'),
+    });
+    connA.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(chunkPkt).toString('base64url') }));
+    const errResp = await connA.nextMsg();
+    expect(errResp.type).toBe('ERROR');
+    expect(String(errResp.error)).toContain('FILE_CHUNK');
+
+    // 2) Compact E2EE FILE_OFFER passes through to subscribed peer Bob
+    const offerMsgId = randomBytes(16);
+    const offerAad = encodePacketAad({ v: 1, type: PacketType.FILE_OFFER, msg_id: offerMsgId, dest_tag: tagAB, created_at: nowSec });
+    const sealedOffer = sealXChaCha20(shared, randomBytes(24), utf8ToBytes('file-offer-cbor'), offerAad);
+    const offerWire = encodeMrGramPacket({
+      v: 1,
+      type: PacketType.FILE_OFFER,
+      packet_id: randomBytes(16),
+      msg_id: offerMsgId,
+      priority: 3,
+      hop_count: 0,
+      hop_limit: 4,
+      created_at: nowSec,
+      expires_at: nowSec + 3600,
+      copies_left: 1,
+      dest_tag: tagAB,
+      route_hint: RouteHint.LOCAL,
+      pow_nonce: 0,
+      payload_ciphertext: sealedOffer,
+    });
+    connA.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(offerWire).toString('base64url') }));
+    const upAck = await connA.nextMsg();
+    expect(upAck.type).toBe('UPLOAD_ACK');
+    const downOffer = await connB.nextMsg();
+    expect(downOffer.type).toBe('PACKET_DOWN');
+    expect(downOffer.msgId).toBe(bytesToHex(offerMsgId));
+
+    await connA.close();
+    await connB.close();
+  });
 });

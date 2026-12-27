@@ -82,6 +82,9 @@ interface MessageDao {
     @Query("UPDATE messages SET status = :status, route_trace = :routeTrace WHERE msg_id = :msgId")
     suspend fun updateStatus(msgId: String, status: String, routeTrace: String)
 
+    @Query("UPDATE messages SET body_or_media_ref = :bodyOrMediaRef, status = :status, route_trace = :routeTrace WHERE msg_id = :msgId")
+    suspend fun updateBodyAndStatus(msgId: String, bodyOrMediaRef: String, status: String, routeTrace: String)
+
     @Query("UPDATE messages SET unread = 0 WHERE chat_id = :chatId AND unread = 1")
     suspend fun markChatRead(chatId: String)
 }
@@ -172,11 +175,29 @@ interface FileTransferDao {
     @Query("SELECT * FROM file_transfers WHERE transfer_id = :transferId LIMIT 1")
     fun observeById(transferId: String): Flow<FileTransferEntity?>
 
+    @Query("SELECT * FROM file_transfers WHERE transfer_id = :transferId LIMIT 1")
+    suspend fun getById(transferId: String): FileTransferEntity?
+
     @Query("SELECT * FROM file_transfers WHERE msg_id = :msgId LIMIT 1")
     fun observeByMsgId(msgId: String): Flow<FileTransferEntity?>
 
+    @Query("SELECT * FROM file_transfers WHERE msg_id = :msgId LIMIT 1")
+    suspend fun getByMsgId(msgId: String): FileTransferEntity?
+
+    @Query("SELECT * FROM file_transfers")
+    fun observeAll(): Flow<List<FileTransferEntity>>
+
+    @Query("SELECT * FROM file_transfers WHERE state IN ('OFFERED', 'PENDING', 'TRANSFERRING', 'PAUSED')")
+    suspend fun getPendingResumable(): List<FileTransferEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(transfer: FileTransferEntity)
+
+    @Query("UPDATE file_transfers SET received_bitmap = :receivedBitmap, state = :state WHERE transfer_id = :transferId")
+    suspend fun updateProgress(transferId: String, receivedBitmap: String, state: String)
+
+    @Query("UPDATE file_transfers SET file_path = :filePath, received_bitmap = :receivedBitmap, state = :state WHERE transfer_id = :transferId")
+    suspend fun completeTransfer(transferId: String, filePath: String, receivedBitmap: String, state: String)
 }
 
 @Dao

@@ -88,6 +88,9 @@ class MeshDaemonService : Service() {
     @Inject lateinit var gatewayDao: GatewayDao
     @Inject lateinit var dtnSyncLoop: DtnSyncLoop
     @Inject lateinit var connectivityWatcher: ConnectivityWatcher
+    @Inject lateinit var fileTransferDao: com.mrgram.data.local.dao.FileTransferDao
+    @Inject lateinit var fileTransferManager: FileTransferManager
+    @Inject lateinit var chunkPipeTransport: com.mrgram.daemon.p2p.ChunkPipeTransport
 
     private val peerRegistry = PeerRegistry()
     private val deliveryTracker = OutboundDeliveryTracker()
@@ -281,6 +284,18 @@ class MeshDaemonService : Service() {
                     fromPeerAddress = frame.deviceAddress,
                 )
                 handleEngineResult(result, gattReturnAddress = frame.deviceAddress, cameFromCloud = false)
+            }
+        }
+
+        // Process incoming Wi-Fi Direct TCP file frames
+        serviceScope.launch {
+            chunkPipeTransport.incomingFrames.collect { raw ->
+                val result = directMessageEngine.handleIncomingFrame(
+                    rawBytes = raw,
+                    fromPeerLabel = "Wi-Fi Direct",
+                    fromPeerAddress = "WIFI_DIRECT",
+                )
+                handleEngineResult(result, gattReturnAddress = null, cameFromCloud = false)
             }
         }
 
@@ -542,6 +557,9 @@ class MeshDaemonService : Service() {
                     dtnSyncLoop.markDeliveredOrAtServer(result.msgId)
                 }
             }
+            is IncomingPacketResult.FilePacketReceived -> {
+                handleFilePacketReceived(result, gattReturnAddress)
+            }
             is IncomingPacketResult.Forward -> {
                 val fwd = result.directive
                 if (!cameFromCloud && cloudRelayClient.isAuthenticated.value) {
@@ -651,13 +669,87 @@ class MeshDaemonService : Service() {
 
         if (intent?.action == ACTION_FLUSH_OUTBOUND) {
             requestFlush()
+        } else if (intent?.action == ACTION_RESUME_FILE) {
+            val id = intent.getStringExtra(EXTRA_TRANSFER_OR_MSG_ID).orEmpty()
+            if (id.isNotBlank()) {
+                serviceScope.launch {
+                    val resumeFrame = fileTransferManager.buildResumeFrame(id) ?: return@launch
+                    outboundRouterLoop.enqueue(
+                        OutboundRouterLoop.fromPacket(
+                            CborCodec.decodePacket(resumeFrame.wireBytes),
+                            resumeFrame.wireBytes,
+                        )
+                    )
+                    requestFlush()
+                }
+            }
         }
         return START_STICKY
+    }
+
+    private suspend fun handleFilePacketReceived(
+        result: IncomingPacketResult.FilePacketReceived,
+        gattReturnAddress: String?,
+    ) {
+        when (result.packet.type) {
+            PacketType.FILE_OFFER -> {
+                val acceptFrame = fileTransferManager.handleIncomingFileOffer(result.contact, result.packet) ?: return
+                val sentDirect = if (gattReturnAddress != null) {
+                    gattTransport.sendNotification(gattReturnAddress, acceptFrame.wireBytes)
+                } else false
+                if (!sentDirect) {
+                    outboundRouterLoop.enqueue(
+                        OutboundRouterLoop.fromPacket(
+                            CborCodec.decodePacket(acceptFrame.wireBytes),
+                            acceptFrame.wireBytes,
+                        )
+                    )
+                    requestFlush()
+                }
+            }
+            PacketType.FILE_ACCEPT, PacketType.FILE_RESUME -> {
+                val handling = fileTransferManager.handleIncomingFileAcceptOrResume(result.contact, result.packet)
+                if (handling.missingChunkFrames.isNotEmpty()) {
+                    serviceScope.launch {
+                        val host = if (handling.preferP2p) {
+                            chunkPipeTransport.connectToPeerIfDiscovered()
+                                ?: com.mrgram.daemon.p2p.WifiDirectTransport.DEFAULT_GO_IP
+                        } else ""
+                        fileTransferManager.sendChunksOverPreferredTransport(
+                            frames = handling.missingChunkFrames,
+                            preferP2p = handling.preferP2p,
+                            p2pHost = host,
+                            p2pPort = handling.p2pPort,
+                            sendBleFallback = { chunkFrame ->
+                                val peer = peerRegistry.snapshotSortedBySignal().firstOrNull()
+                                if (peer != null) {
+                                    gattTransport.sendPacket(peer.bluetoothAddress, chunkFrame.wireBytes, awaitAckWindowMs = 0L)
+                                } else false
+                            },
+                        )
+                    }
+                }
+            }
+            PacketType.FILE_CHUNK -> {
+                val completeAck = fileTransferManager.handleIncomingFileChunk(result.contact, result.packet)
+                if (completeAck != null) {
+                    outboundRouterLoop.enqueue(
+                        OutboundRouterLoop.fromPacket(
+                            CborCodec.decodePacket(completeAck.wireBytes),
+                            completeAck.wireBytes,
+                        )
+                    )
+                    requestFlush()
+                }
+            }
+            else -> Unit
+        }
     }
 
     override fun onDestroy() {
         beaconJob?.cancel()
         leaseJob?.cancel()
+        leaseTickerJob?.cancel()
         runCatching { unregisterReceiver(btStateReceiver) }
         runCatching { unregisterReceiver(batteryReceiver) }
         runCatching {
@@ -666,6 +758,7 @@ class MeshDaemonService : Service() {
         }
         cloudRelayClient.disconnect()
         stopRadioLoops()
+        kotlinx.coroutines.runBlocking { runCatching { chunkPipeTransport.shutdown() } }
         flushSignal.close()
         meshRepository.setCloudConnected(false)
         meshRepository.setMeshRunning(false)
@@ -905,6 +998,24 @@ class MeshDaemonService : Service() {
         scannerLoop.start(serviceScope, peerRegistry) { peer ->
             requestFlush()
             scheduleDtnSyncWithPeer(peer)
+            schedulePendingFileResumeOnPeer()
+        }
+    }
+
+    private fun schedulePendingFileResumeOnPeer() {
+        serviceScope.launch {
+            if (!loopsActive || !isBluetoothEnabled()) return@launch
+            val pending = fileTransferDao.getPendingResumable()
+            for (ft in pending.take(4)) {
+                val frame = fileTransferManager.buildResumeFrame(ft.transferId) ?: continue
+                outboundRouterLoop.enqueue(
+                    OutboundRouterLoop.fromPacket(
+                        CborCodec.decodePacket(frame.wireBytes),
+                        frame.wireBytes,
+                    )
+                )
+            }
+            if (pending.isNotEmpty()) requestFlush()
         }
     }
 
@@ -1229,6 +1340,8 @@ class MeshDaemonService : Service() {
         private const val MESSAGE_NOTIF_BASE_ID = 2000
         private const val SOS_NOTIF_ID = 3001
         const val ACTION_FLUSH_OUTBOUND = "com.mrgram.action.FLUSH_OUTBOUND"
+        const val ACTION_RESUME_FILE = "com.mrgram.action.RESUME_FILE"
+        const val EXTRA_TRANSFER_OR_MSG_ID = "transfer_or_msg_id"
         private const val OUTBOUND_SWEEP_INTERVAL_MS = 15_000L
         private const val AT_BRIDGE_RETRY_BACKOFF_MS = 60_000L
         private const val DTN_TIE_BREAK_DELAY_MS = 1_500L

@@ -170,6 +170,82 @@ object CborCodec {
         )
     }
 
+    fun encodeFileOffer(p: FileOfferPayload): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to p.transferId,
+            1 to p.fileName,
+            2 to p.mimeType,
+            3 to p.totalSize,
+            4 to p.chunkSize.toLong(),
+            5 to p.totalChunks.toLong(),
+            6 to p.sha256Root,
+            7 to p.thumbWebp,
+            8 to p.p2pPort.toLong(),
+            9 to p.p2pPin,
+        )
+    )
+
+    fun decodeFileOffer(bytes: ByteArray): FileOfferPayload {
+        require(bytes.size <= 24 * 1024) { "FILE_OFFER payload too large" }
+        val m = decodeMap(bytes)
+        return FileOfferPayload(
+            transferId = m.requireBytes(0),
+            fileName = m.requireString(1),
+            mimeType = m.requireString(2),
+            totalSize = m.requireLong(3),
+            chunkSize = m.requireLong(4).toInt(),
+            totalChunks = m.requireLong(5).toInt(),
+            sha256Root = m.requireBytes(6),
+            thumbWebp = m.requireBytes(7),
+            p2pPort = m.requireLong(8).toInt(),
+            p2pPin = m.requireString(9),
+        )
+    }
+
+    fun encodeFileAccept(p: FileAcceptPayload): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to p.transferId,
+            1 to p.haveBitmap,
+            2 to p.wifiDirectSupported,
+            3 to p.p2pPin,
+            4 to p.completed,
+        )
+    )
+
+    fun decodeFileAccept(bytes: ByteArray): FileAcceptPayload {
+        require(bytes.size <= 2048) { "FILE_ACCEPT/RESUME payload too large" }
+        val m = decodeMap(bytes)
+        return FileAcceptPayload(
+            transferId = m.requireBytes(0),
+            haveBitmap = m.requireBytes(1),
+            wifiDirectSupported = m.requireBoolean(2),
+            p2pPin = m.requireString(3),
+            completed = m.requireBoolean(4),
+        )
+    }
+
+    fun encodeFileChunk(p: FileChunkPayload): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to p.transferId,
+            1 to p.chunkIndex.toLong(),
+            2 to p.chunkSha256,
+            3 to p.chunkData,
+            4 to p.isLast,
+        )
+    )
+
+    fun decodeFileChunk(bytes: ByteArray): FileChunkPayload {
+        require(bytes.size <= MAX_DECODE_BYTES) { "FILE_CHUNK payload too large" }
+        val m = decodeMap(bytes)
+        return FileChunkPayload(
+            transferId = m.requireBytes(0),
+            chunkIndex = m.requireLong(1).toInt(),
+            chunkSha256 = m.requireBytes(2),
+            chunkData = m.requireBytes(3),
+            isLast = m.requireBoolean(4),
+        )
+    }
+
     fun encodeQrContactUnsigned(
         v: Int,
         uid: ByteArray,

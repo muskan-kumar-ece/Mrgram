@@ -1,0 +1,88 @@
+{
+  "description": "MrGram v1 Step 7 FILE_OFFER, FILE_ACCEPT/FILE_RESUME, and FILE_CHUNK canonical CBOR vectors",
+  "file_offer_payload": {
+    "transfer_id_hex": "102030405060708090a0b0c0d0e0f001",
+    "file_name": "bridge_map_photo.webp",
+    "mime_type": "image/webp",
+    "total_size": 92160,
+    "chunk_size": 30720,
+    "total_chunks": 3,
+    "sha256_root_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "thumb_webp_hex": "5249464612000000574542505650384c06000000",
+    "p2p_port": 8988,
+    "p2p_pin": "pin-9f3a1c",
+    "cbor_hex": "aa0050102030405060708090a0b0c0d0e0f00101756272696467655f6d61705f70686f746f2e77656270026a696d6167652f77656270031a00016800041978000503065820aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07545249464612000000574542505650384c060000000819231c096a70696e2d396633613163"
+  },
+  "file_accept_payload": {
+    "transfer_id_hex": "102030405060708090a0b0c0d0e0f001",
+    "have_bitmap_hex": "03",
+    "wifi_direct_supported": true,
+    "p2p_pin": "pin-9f3a1c",
+    "completed": false,
+    "cbor_hex": "a50050102030405060708090a0b0c0d0e0f00101410302f5036a70696e2d39663361316304f4"
+  },
+  "file_chunk_payload": {
+    "transfer_id_hex": "102030405060708090a0b0c0d0e0f001",
+    "chunk_index": 2,
+    "chunk_sha256_hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "chunk_data_hex": "6d726772616d2d73746570372d6368756e6b2d7061796c6f61642d73616d706c65",
+    "is_last": true,
+    "cbor_hex": "a50050102030405060708090a0b0c0d0e0f0010102025820bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb0358216d726772616d2d73746570372d6368756e6b2d7061796c6f61642d73616d706c6504f5"
+  },
+  "packets": [
+    {
+      "name": "FILE_OFFER",
+      "v": 1,
+      "type": 6,
+      "packet_id_hex": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0",
+      "msg_id_hex": "d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+      "priority": 3,
+      "hop_count": 0,
+      "hop_limit": 4,
+      "created_at": 1797916200,
+      "expires_at": 1798089000,
+      "copies_left": 1,
+      "dest_tag_hex": "e87aec007977680b096cf499",
+      "route_hint": 0,
+      "pow_nonce": 0,
+      "payload_ciphertext_hex": "aa0050102030405060708090a0b0c0d0e0f00101756272696467655f6d61705f70686f746f2e77656270026a696d6167652f77656270031a00016800041978000503065820aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07545249464612000000574542505650384c060000000819231c096a70696e2d396633613163",
+      "cbor_hex": "ae000101060250c1c2c3c4c5c6c7c8c9cacbcccdcecfd00350d1d2d3d4d5d6d7d8d9dadbdcdddedfe0040305000604071a6b2a0628081a6b2ca92809010a4ce87aec007977680b096cf4990b000c000d588baa0050102030405060708090a0b0c0d0e0f00101756272696467655f6d61705f70686f746f2e77656270026a696d6167652f77656270031a00016800041978000503065820aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa07545249464612000000574542505650384c060000000819231c096a70696e2d396633613163"
+    },
+    {
+      "name": "FILE_RESUME",
+      "v": 1,
+      "type": 9,
+      "packet_id_hex": "e1e2e3e4e5e6e7e8e9eaebecedeeeff0",
+      "msg_id_hex": "d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+      "priority": 3,
+      "hop_count": 0,
+      "hop_limit": 4,
+      "created_at": 1797916202,
+      "expires_at": 1798089000,
+      "copies_left": 1,
+      "dest_tag_hex": "e87aec007977680b096cf499",
+      "route_hint": 0,
+      "pow_nonce": 0,
+      "payload_ciphertext_hex": "a50050102030405060708090a0b0c0d0e0f00101410302f5036a70696e2d39663361316304f4",
+      "cbor_hex": "ae000101090250e1e2e3e4e5e6e7e8e9eaebecedeeeff00350d1d2d3d4d5d6d7d8d9dadbdcdddedfe0040305000604071a6b2a062a081a6b2ca92809010a4ce87aec007977680b096cf4990b000c000d5826a50050102030405060708090a0b0c0d0e0f00101410302f5036a70696e2d39663361316304f4"
+    },
+    {
+      "name": "FILE_CHUNK",
+      "v": 1,
+      "type": 8,
+      "packet_id_hex": "f1f2f3f4f5f6f7f8f9fafbfcfdfeff00",
+      "msg_id_hex": "d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+      "priority": 3,
+      "hop_count": 0,
+      "hop_limit": 1,
+      "created_at": 1797916203,
+      "expires_at": 1797919800,
+      "copies_left": 1,
+      "dest_tag_hex": "e87aec007977680b096cf499",
+      "route_hint": 0,
+      "pow_nonce": 0,
+      "payload_ciphertext_hex": "a50050102030405060708090a0b0c0d0e0f0010102025820bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb0358216d726772616d2d73746570372d6368756e6b2d7061796c6f61642d73616d706c6504f5",
+      "cbor_hex": "ae000101080250f1f2f3f4f5f6f7f8f9fafbfcfdfeff000350d1d2d3d4d5d6d7d8d9dadbdcdddedfe0040305000601071a6b2a062b081a6b2a143809010a4ce87aec007977680b096cf4990b000c000d585ea50050102030405060708090a0b0c0d0e0f0010102025820bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb0358216d726772616d2d73746570372d6368756e6b2d7061796c6f61642d73616d706c6504f5"
+    }
+  ]
+}

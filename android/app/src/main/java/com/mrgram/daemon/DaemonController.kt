@@ -19,6 +19,7 @@ interface DaemonController {
     fun enqueueRoutedFrame(frame: OutboundFrame) {
         notifyOutboundQueued(frame.msgId)
     }
+    fun requestFileResume(msgIdOrTransferId: String) {}
     fun isRunning(): Boolean
 }
 
@@ -65,6 +66,19 @@ class AndroidDaemonController @Inject constructor(
             )
         )
         notifyOutboundQueued(frame.msgId)
+    }
+
+    override fun requestFileResume(msgIdOrTransferId: String) {
+        if (!permissionChecker.snapshot().canEnterMesh) return
+        val intent = Intent(context, MeshDaemonService::class.java).apply {
+            action = MeshDaemonService.ACTION_RESUME_FILE
+            putExtra(MeshDaemonService.EXTRA_TRANSFER_OR_MSG_ID, msgIdOrTransferId)
+        }
+        runCatching {
+            ContextCompat.startForegroundService(context, intent)
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to trigger file resume for $msgIdOrTransferId", err)
+        }
     }
 
     override fun isRunning(): Boolean = meshRepository.meshRunning.value

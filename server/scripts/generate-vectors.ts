@@ -21,6 +21,9 @@ import {
 } from '../src/protocol/crypto.js';
 import {
   encodeBloomSync,
+  encodeFileAccept,
+  encodeFileChunk,
+  encodeFileOffer,
   encodeGwBeacon,
   encodeMrGramPacket,
   encodePacketAad,
@@ -599,6 +602,151 @@ writeFileSync(
   JSON.stringify(step6Vectors, null, 2) + '\n',
 );
 
+const transferId = hexToBytes('102030405060708090a0b0c0d0e0f001');
+const shaRoot = hexToBytes('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+const chunkSha = hexToBytes('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+const thumbBytes = hexToBytes('5249464612000000574542505650384c06000000');
+const fileOfferPayload = {
+  transfer_id: transferId,
+  file_name: 'bridge_map_photo.webp',
+  mime_type: 'image/webp',
+  total_size: 92_160,
+  chunk_size: 30_720,
+  total_chunks: 3,
+  sha256_root: shaRoot,
+  thumb_webp: thumbBytes,
+  p2p_port: 8988,
+  p2p_pin: 'pin-9f3a1c',
+};
+const fileOfferBytes = encodeFileOffer(fileOfferPayload);
+
+const fileAcceptPayload = {
+  transfer_id: transferId,
+  have_bitmap: hexToBytes('03'), // chunks 0 and 1 received -> 0b00000011
+  wifi_direct_supported: true,
+  p2p_pin: 'pin-9f3a1c',
+  completed: false,
+};
+const fileAcceptBytes = encodeFileAccept(fileAcceptPayload);
+
+const fileChunkPayload = {
+  transfer_id: transferId,
+  chunk_index: 2,
+  chunk_sha256: chunkSha,
+  chunk_data: utf8ToBytes('mrgram-step7-chunk-payload-sample'),
+  is_last: true,
+};
+const fileChunkBytes = encodeFileChunk(fileChunkPayload);
+
+const fileOfferPacket = {
+  v: 1,
+  type: PacketType.FILE_OFFER,
+  packet_id: hexToBytes('c1c2c3c4c5c6c7c8c9cacbcccdcecfd0'),
+  msg_id: hexToBytes('d1d2d3d4d5d6d7d8d9dadbdcdddedfe0'),
+  priority: 3,
+  hop_count: 0,
+  hop_limit: 4,
+  created_at: createdAt,
+  expires_at: createdAt + 48 * 3600,
+  copies_left: 1,
+  dest_tag: bobToken.subarray(0, 12),
+  route_hint: RouteHint.LOCAL,
+  pow_nonce: 0,
+  payload_ciphertext: fileOfferBytes,
+};
+const fileResumePacket = {
+  v: 1,
+  type: PacketType.FILE_RESUME,
+  packet_id: hexToBytes('e1e2e3e4e5e6e7e8e9eaebecedeeeff0'),
+  msg_id: hexToBytes('d1d2d3d4d5d6d7d8d9dadbdcdddedfe0'),
+  priority: 3,
+  hop_count: 0,
+  hop_limit: 4,
+  created_at: createdAt + 2,
+  expires_at: createdAt + 48 * 3600,
+  copies_left: 1,
+  dest_tag: bobToken.subarray(0, 12),
+  route_hint: RouteHint.LOCAL,
+  pow_nonce: 0,
+  payload_ciphertext: fileAcceptBytes,
+};
+const fileChunkPacket = {
+  v: 1,
+  type: PacketType.FILE_CHUNK,
+  packet_id: hexToBytes('f1f2f3f4f5f6f7f8f9fafbfcfdfeff00'),
+  msg_id: hexToBytes('d1d2d3d4d5d6d7d8d9dadbdcdddedfe0'),
+  priority: 3,
+  hop_count: 0,
+  hop_limit: 1,
+  created_at: createdAt + 3,
+  expires_at: createdAt + 3600,
+  copies_left: 1,
+  dest_tag: bobToken.subarray(0, 12),
+  route_hint: RouteHint.LOCAL,
+  pow_nonce: 0,
+  payload_ciphertext: fileChunkBytes,
+};
+
+const step7Vectors = {
+  description: 'MrGram v1 Step 7 FILE_OFFER, FILE_ACCEPT/FILE_RESUME, and FILE_CHUNK canonical CBOR vectors',
+  file_offer_payload: {
+    transfer_id_hex: bytesToHex(fileOfferPayload.transfer_id),
+    file_name: fileOfferPayload.file_name,
+    mime_type: fileOfferPayload.mime_type,
+    total_size: fileOfferPayload.total_size,
+    chunk_size: fileOfferPayload.chunk_size,
+    total_chunks: fileOfferPayload.total_chunks,
+    sha256_root_hex: bytesToHex(fileOfferPayload.sha256_root),
+    thumb_webp_hex: bytesToHex(fileOfferPayload.thumb_webp),
+    p2p_port: fileOfferPayload.p2p_port,
+    p2p_pin: fileOfferPayload.p2p_pin,
+    cbor_hex: bytesToHex(fileOfferBytes),
+  },
+  file_accept_payload: {
+    transfer_id_hex: bytesToHex(fileAcceptPayload.transfer_id),
+    have_bitmap_hex: bytesToHex(fileAcceptPayload.have_bitmap),
+    wifi_direct_supported: fileAcceptPayload.wifi_direct_supported,
+    p2p_pin: fileAcceptPayload.p2p_pin,
+    completed: fileAcceptPayload.completed,
+    cbor_hex: bytesToHex(fileAcceptBytes),
+  },
+  file_chunk_payload: {
+    transfer_id_hex: bytesToHex(fileChunkPayload.transfer_id),
+    chunk_index: fileChunkPayload.chunk_index,
+    chunk_sha256_hex: bytesToHex(fileChunkPayload.chunk_sha256),
+    chunk_data_hex: bytesToHex(fileChunkPayload.chunk_data),
+    is_last: fileChunkPayload.is_last,
+    cbor_hex: bytesToHex(fileChunkBytes),
+  },
+  packets: [
+    { name: 'FILE_OFFER', packet: fileOfferPacket },
+    { name: 'FILE_RESUME', packet: fileResumePacket },
+    { name: 'FILE_CHUNK', packet: fileChunkPacket },
+  ].map(({ name, packet }) => ({
+    name,
+    v: packet.v,
+    type: packet.type,
+    packet_id_hex: bytesToHex(packet.packet_id),
+    msg_id_hex: bytesToHex(packet.msg_id),
+    priority: packet.priority,
+    hop_count: packet.hop_count,
+    hop_limit: packet.hop_limit,
+    created_at: packet.created_at,
+    expires_at: packet.expires_at,
+    copies_left: packet.copies_left,
+    dest_tag_hex: bytesToHex(packet.dest_tag),
+    route_hint: packet.route_hint,
+    pow_nonce: packet.pow_nonce,
+    payload_ciphertext_hex: bytesToHex(packet.payload_ciphertext),
+    cbor_hex: bytesToHex(encodeMrGramPacket(packet)),
+  })),
+};
+
+writeFileSync(
+  resolve(outDir, 'step7_file_vectors.json'),
+  JSON.stringify(step7Vectors, null, 2) + '\n',
+);
+
 console.log('Generated shared test-vectors/ successfully:');
 console.log(' - e2ee_vectors.json');
 console.log(' - tag_rotation_vectors.json');
@@ -606,3 +754,4 @@ console.log(' - cbor_packets.json');
 console.log(' - server_auth_vectors.json');
 console.log(' - step5_bridge_vectors.json');
 console.log(' - step6_dtn_vectors.json');
+console.log(' - step7_file_vectors.json');

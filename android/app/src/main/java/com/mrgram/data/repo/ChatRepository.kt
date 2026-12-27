@@ -39,7 +39,19 @@ class ChatRepository @Inject constructor(
     private val directMessageEngine: DirectMessageEngine,
     private val daemonController: DaemonController,
     private val meshRepository: MeshRepository,
+    private val fileTransferDao: com.mrgram.data.local.dao.FileTransferDao? = null,
+    private val fileTransferManager: com.mrgram.daemon.FileTransferManager? = null,
+    private val mediaProcessor: com.mrgram.daemon.media.MediaProcessor? = null,
 ) {
+    constructor(
+        contactDao: ContactDao,
+        messageDao: MessageDao,
+        identityRepository: IdentityRepository,
+        directMessageEngine: DirectMessageEngine,
+        daemonController: DaemonController,
+        meshRepository: MeshRepository,
+    ) : this(contactDao, messageDao, identityRepository, directMessageEngine, daemonController, meshRepository, null, null, null)
+
     fun observeContacts(): Flow<List<ContactEntity>> = contactDao.observeAll()
 
     fun observeContact(userId: String): Flow<ContactEntity?> = contactDao.observeById(userId)
@@ -47,6 +59,13 @@ class ChatRepository @Inject constructor(
     fun observeMessages(chatId: String): Flow<List<MessageEntity>> = messageDao.observeForChat(chatId)
 
     fun observeMessage(msgId: String): Flow<MessageEntity?> = messageDao.observeById(msgId)
+
+    fun observeFileTransfersByMsgId(): Flow<Map<String, com.mrgram.data.local.entities.FileTransferEntity>> =
+        (fileTransferDao?.observeAll() ?: kotlinx.coroutines.flow.flowOf(emptyList())).let { flow ->
+            kotlinx.coroutines.flow.combine(flow) { arr ->
+                arr[0].associateBy { it.msgId }
+            }
+        }
 
     suspend fun getContact(userId: String): ContactEntity? = contactDao.getById(userId)
 
@@ -100,7 +119,7 @@ class ChatRepository @Inject constructor(
                 userId = contact.userId,
                 displayName = contact.displayName,
                 verifiedViaQr = contact.verifiedViaQr,
-                lastMessagePreview = latest?.bodyOrMediaRef ?: "QR-verified · Start encrypted chat",
+                lastMessagePreview = formatChatPreview(latest),
                 lastTimestampSec = latest?.timestamp,
                 unreadCount = unread,
                 reachabilityLabel = reachLabel,
@@ -109,12 +128,84 @@ class ChatRepository @Inject constructor(
         }.sortedByDescending { it.lastTimestampSec ?: 0L }
     }
 
+    private fun formatChatPreview(latest: MessageEntity?): String {
+        if (latest == null) return "QR-verified · Start encrypted chat"
+        return when (latest.mediaType) {
+            com.mrgram.core.protocol.MediaKind.IMAGE.name -> {
+                val name = com.mrgram.core.protocol.StructuredMediaCodec.decodeLocalFileOrNull(latest.bodyOrMediaRef)?.fileName
+                if (name != null) "Photo · $name" else "Photo"
+            }
+            com.mrgram.core.protocol.MediaKind.FILE.name -> {
+                val name = com.mrgram.core.protocol.StructuredMediaCodec.decodeLocalFileOrNull(latest.bodyOrMediaRef)?.fileName
+                if (name != null) "File · $name" else "Encrypted File"
+            }
+            com.mrgram.core.protocol.MediaKind.VOICE.name -> "Voice Note (5s)"
+            com.mrgram.core.protocol.MediaKind.LOCATION.name -> "Location Pin"
+            else -> latest.bodyOrMediaRef
+        }
+    }
+
     suspend fun sendDirectText(contactId: String, text: String): String {
         val frame = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             directMessageEngine.prepareOutboundText(contactId, text)
         }
         daemonController.enqueueRoutedFrame(frame)
         return frame.msgId
+    }
+
+    suspend fun sendVoiceNote(
+        contactId: String,
+        mimeType: String,
+        durationMs: Int,
+        audioBytes: ByteArray,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): String {
+        val proc = mediaProcessor ?: error("MediaProcessor unavailable")
+        val tempHex = HexUtils.toHex(java.security.SecureRandom().let { r -> ByteArray(16).also { r.nextBytes(it) } })
+        val localPath = proc.saveVoiceBytes(tempHex, mimeType, audioBytes)
+        val frame = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            directMessageEngine.prepareOutboundVoice(contactId, mimeType, durationMs, audioBytes, localPath, nowSec)
+        }
+        daemonController.enqueueRoutedFrame(frame)
+        return frame.msgId
+    }
+
+    suspend fun sendLocationPin(
+        contactId: String,
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Int = 0,
+        label: String = "Shared Location Pin",
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): String {
+        val frame = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            directMessageEngine.prepareOutboundLocation(contactId, latitude, longitude, accuracyMeters, label, nowSec)
+        }
+        daemonController.enqueueRoutedFrame(frame)
+        return frame.msgId
+    }
+
+    suspend fun sendAttachmentBytes(
+        contactId: String,
+        fileName: String,
+        mimeType: String,
+        rawBytes: ByteArray,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): String {
+        val proc = mediaProcessor ?: error("MediaProcessor unavailable")
+        val ftMgr = fileTransferManager ?: error("FileTransferManager unavailable")
+        val idHex = HexUtils.toHex(java.security.SecureRandom().let { r -> ByteArray(16).also { r.nextBytes(it) } })
+        val file = proc.copySourceIntoPrivateMedia(idHex, fileName, rawBytes)
+        val thumb = if (mimeType.startsWith("image/", ignoreCase = true)) {
+            proc.createWebpThumbnail(rawBytes)
+        } else ByteArray(0)
+        val offerFrame = ftMgr.initiateOutgoingTransfer(contactId, fileName, mimeType, file, thumb, nowSec = nowSec)
+        daemonController.enqueueRoutedFrame(offerFrame)
+        return offerFrame.msgId
+    }
+
+    fun requestFileResume(msgIdOrTransferId: String) {
+        daemonController.requestFileResume(msgIdOrTransferId)
     }
 
     suspend fun retryMessage(
@@ -127,6 +218,13 @@ class ChatRepository @Inject constructor(
         require(msg.senderId == myUid) { "Only outbound messages can be retried" }
         require(DeliveryStatus.fromNameOrDefault(msg.status) != DeliveryStatus.DELIVERED) {
             "Message already delivered"
+        }
+        if (msg.mediaType == com.mrgram.core.protocol.MediaKind.IMAGE.name ||
+            msg.mediaType == com.mrgram.core.protocol.MediaKind.FILE.name
+        ) {
+            directMessageEngine.recordManualRetryTrace(msgId, nowSec)
+            daemonController.requestFileResume(msgId)
+            return@runCatching
         }
         val frame = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             directMessageEngine.buildWireBytesForMessage(msg, nowSec)

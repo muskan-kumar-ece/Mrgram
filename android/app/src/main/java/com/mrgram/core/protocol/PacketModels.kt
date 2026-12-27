@@ -104,6 +104,71 @@ data class BloomSyncPayload(
     }
 }
 
+data class FileOfferPayload(
+    val transferId: ByteArray, // 16 bytes
+    val fileName: String,
+    val mimeType: String,
+    val totalSize: Long,
+    val chunkSize: Int = DEFAULT_CHUNK_BYTES,
+    val totalChunks: Int,
+    val sha256Root: ByteArray, // 32 bytes
+    val thumbWebp: ByteArray = ByteArray(0), // 0..14 KB
+    val p2pPort: Int = 0,
+    val p2pPin: String = "",
+) {
+    init {
+        require(transferId.size == 16) { "transferId must be 16 bytes" }
+        require(fileName.isNotEmpty() && fileName.length <= 128) { "fileName length out of bounds" }
+        require(mimeType.isNotEmpty() && mimeType.length <= 64) { "mimeType length out of bounds" }
+        require(totalSize in 1L..MAX_FILE_BYTES) { "totalSize out of bounds: $totalSize" }
+        require(chunkSize in 1024..MAX_CHUNK_BYTES) { "chunkSize out of bounds: $chunkSize" }
+        require(totalChunks in 1..MAX_CHUNKS) { "totalChunks out of bounds: $totalChunks" }
+        require(sha256Root.size == 32) { "sha256Root must be 32 bytes" }
+        require(thumbWebp.size <= MAX_THUMB_BYTES) { "thumbWebp exceeds 14 KB limit" }
+        require(p2pPort in 0..65535) { "p2pPort out of bounds: $p2pPort" }
+        require(p2pPin.length <= 32) { "p2pPin exceeds 32 chars" }
+    }
+
+    companion object {
+        const val MAX_FILE_BYTES = 50L * 1024L * 1024L
+        const val MAX_CHUNK_BYTES = 31_744
+        const val DEFAULT_CHUNK_BYTES = 30 * 1024
+        const val MAX_CHUNKS = 2048
+        const val MAX_THUMB_BYTES = 14 * 1024
+    }
+}
+
+data class FileAcceptPayload(
+    val transferId: ByteArray, // 16 bytes
+    val haveBitmap: ByteArray, // ceil(totalChunks / 8)
+    val wifiDirectSupported: Boolean,
+    val p2pPin: String = "",
+    val completed: Boolean = false,
+) {
+    init {
+        require(transferId.size == 16) { "transferId must be 16 bytes" }
+        require(haveBitmap.size <= (FileOfferPayload.MAX_CHUNKS + 7) / 8) { "haveBitmap length out of bounds" }
+        require(p2pPin.length <= 32) { "p2pPin exceeds 32 chars" }
+    }
+}
+
+data class FileChunkPayload(
+    val transferId: ByteArray, // 16 bytes
+    val chunkIndex: Int,
+    val chunkSha256: ByteArray, // 32 bytes
+    val chunkData: ByteArray, // 1..MAX_CHUNK_BYTES
+    val isLast: Boolean,
+) {
+    init {
+        require(transferId.size == 16) { "transferId must be 16 bytes" }
+        require(chunkIndex in 0 until FileOfferPayload.MAX_CHUNKS) { "chunkIndex out of bounds: $chunkIndex" }
+        require(chunkSha256.size == 32) { "chunkSha256 must be 32 bytes" }
+        require(chunkData.isNotEmpty() && chunkData.size <= FileOfferPayload.MAX_CHUNK_BYTES) {
+            "chunkData length out of bounds: ${chunkData.size}"
+        }
+    }
+}
+
 data class QrContactPayload(
     val v: Int = MrGramPacket.PROTOCOL_VERSION,
     val uid: ByteArray, // 16 bytes

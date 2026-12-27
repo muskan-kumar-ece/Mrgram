@@ -339,11 +339,11 @@ Use this matrix during QA and before declaring any milestone complete:
 > **Instructions for Agents:** Update this table immediately when any task or step passes its exit gate. On resume or restart, read this table first to know the exact ground truth.
 
 ```yaml
-current_phase: "Step 6 Automated Scenario 4 Gate PASSED (Hardened S6.1-H1..H5; TS 17/17, Android 75/75, 23M APK); Physical 4-Phone DTN QA Ready via scripts/qa_step6_dtn_gate.sh"
-active_step: "Step 6 — Total Blackout DTN Store-Carry-Forward ([~] Automated Scenario 4 Pass (Hardened))"
-next_exact_task: "Run physical 4-phone Scenario 4 DTN QA via scripts/qa_step6_dtn_gate.sh (optional on connected ADB hardware), or plan Step 7 (Wi-Fi Direct Files, Thumbnails & Opus Voice)"
-blocking_issues: "Physical 4-phone BLE/airplane DTN radio check cannot execute inside remote sandbox (0 ADB devices)"
-last_verified_gate: "Step 6.1 Hardened Gate PASSED (2026-12-27): Server Vitest 17/17 (incl. Step 6 Bloom/CBOR parity & Scenario 4 DTN dedup) + typecheck + tsc build, Android Gradle 75/75 (0 failures/errors/skipped, incl. CborCodecVectorsTest, Step6DtnSyncTest, FourPhoneBlackoutScenario4QaTest, Step6ViewModelsTest, S6.1-H1..H5), app-debug.apk (23M)"
+current_phase: "Step 7 Automated 2-Phone Interrupted File Resume & Media Gate PASSED (TS 19/19, Android 79/79, 24M APK); Physical 2-Phone QA Ready via scripts/qa_step7_file_voice_gate.sh"
+active_step: "Step 7 — High-Speed Files, Thumbnails, Opus Voice & Location Pins ([~] Automated 2-Phone Resume Pass)"
+next_exact_task: "Audit Step 7 or run physical 2-phone offline QA via scripts/qa_step7_file_voice_gate.sh (optional on connected ADB hardware), then plan Step 8 (Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa)"
+blocking_issues: "Physical 2-phone BLE + Wi-Fi Direct radio check cannot execute inside remote sandbox (0 ADB devices)"
+last_verified_gate: "Step 7 Automated Gate PASSED (2026-12-27): Server Vitest 19/19 (incl. Step 7 CBOR parity & FILE_CHUNK WS rejection) + typecheck + tsc build, Android Gradle 79/79 (0 failures/errors/skipped, incl. CborCodecVectorsTest, Step7FileTransferTest, TwoPhoneFileResumeQaTest, Step7ViewModelsTest), app-debug.apk (24M)"
 ```
 
 | Step | Title | Target Screens | Status | Verified Date | Notes / Commit Ref |
@@ -353,6 +353,6 @@ last_verified_gate: "Step 6.1 Hardened Gate PASSED (2026-12-27): Server Vitest 1
 | **Step 3** | Multi-Hop Mesh, Crowd Channels & SOS | `S5`, `S10` | `[~] Simulated 3-Phone QA Pass` | 2026-12-25 | Commit `c1a86a7` — TS 7/7, Android 51/51 (`ThreePhoneEndToEndQaTest`) |
 | **Step 4** | Cloud Relay Server & Single-Bridge Flow | `S6` (Bridge Quotas), `S8`, `S7`, `S9` | `[~] Automated Scenario 2 Pass (Hardened)` | 2026-12-25 | Commit `8d92495` — TS 11/11, Android 62/62 (`FourPhoneScenario2QaTest`, `Step4BridgeTest`, `S4-H1..S4-H6`) |
 | **Step 5** | Dual-Bridge Reachability Leases & Route Trace | `S8` (5-Stage Ticks), `S11` | `[~] Automated Scenario 3 Pass` | 2026-12-26 | Commit `abdcb98` — TS 15/15 (`relay.test.ts` Scenario 3 + failover), Android 68/68 (`Step5DualBridgeTest`, `FivePhoneScenario3QaTest`, `Step5ViewModelsTest`) |
-| **Step 6** | Total Blackout DTN Store-Carry-Forward | `S4`, `S6` (DTN Stats), `S8` | `[~] Automated Scenario 4 Pass (Hardened)` | 2026-12-27 | Commit `f668f32` + Step 6.1 (`S6.1-H1..S6.1-H5`) — TS 17/17 (`vectors.test.ts` + `relay.test.ts`), Android 75/75 (`Step6DtnSyncTest`, `FourPhoneBlackoutScenario4QaTest`, `Step6ViewModelsTest`), `app-debug.apk` (23M) |
-| **Step 7** | Wi-Fi Direct Files, Thumbnails & Opus Voice | `S8`, `S11` (Chunk Resume) | `[ ] Pending` | — | — |
+| **Step 6** | Total Blackout DTN Store-Carry-Forward | `S4`, `S6` (DTN Stats), `S8` | `[~] Automated Scenario 4 Pass (Hardened)` | 2026-12-27 | Commits `f668f32` + `4dda1dc` — TS 17/17 (`vectors.test.ts` + `relay.test.ts`), Android 75/75 (`Step6DtnSyncTest`, `FourPhoneBlackoutScenario4QaTest`, `Step6ViewModelsTest`) |
+| **Step 7** | Wi-Fi Direct Files, Thumbnails & Opus Voice | `S8`, `S11` (Chunk Resume) | `[~] Automated 2-Phone Resume Pass` | 2026-12-27 | TS 19/19 (`vectors.test.ts` + `relay.test.ts`), Android 79/79 (`Step7FileTransferTest`, `TwoPhoneFileResumeQaTest`, `Step7ViewModelsTest`), `S7-H1..S7-H6`, `app-debug.apk` (24M) |
 | **Step 8** | Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa | `S7`, `S12` | `[ ] Pending` | — | — |

@@ -147,6 +147,12 @@ class S11ViewModel @Inject constructor(
         }
     }
 
+    fun resumeTransfer() {
+        _retryNotice.value = null
+        chatRepository.requestFileResume(msgId)
+        _retryNotice.value = "Requested Wi-Fi Direct / BLE chunk resume for missing bitmap ranges"
+    }
+
     companion object {
         fun parseTrace(rawJson: String, fallbackStatusName: String, fallbackTsSec: Long): List<RouteTraceStep> {
             val parsed = runCatching {
@@ -337,8 +343,30 @@ fun S11RouteTraceSheet(
                     border = BorderStroke(1.dp, ext.cardBorder),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("File & Chunk Transfer", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("File & Chunk Transfer", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            if (ft != null) {
+                                val (chipBg, chipFg, chipText) = when (ft.state) {
+                                    "COMPLETED" -> Triple(ext.successSoft, ext.success, "SHA-256 Verified ✓")
+                                    "FAILED_HASH" -> Triple(ext.dangerSoft, ext.danger, "Hash Mismatch")
+                                    else -> Triple(ext.primarySoft, MaterialTheme.colorScheme.primary, ft.state)
+                                }
+                                Surface(color = chipBg, shape = RoundedCornerShape(999.dp)) {
+                                    Text(
+                                        chipText,
+                                        color = chipFg,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
                         if (ft == null) {
                             Text(
                                 text = "Compact CBOR packet (< 32 KB) — sent directly without Wi-Fi Direct chunking.",
@@ -346,12 +374,30 @@ fun S11RouteTraceSheet(
                                 color = ext.muted,
                             )
                         } else {
-                            val receivedCount = ft.receivedBitmap.count { it == '1' }
+                            val receivedCount = com.mrgram.core.protocol.ChunkBitmap.receivedCount(ft.receivedBitmap, ft.totalChunks)
                             val total = ft.totalChunks.coerceAtLeast(1)
                             val frac = (receivedCount.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                            Text("$receivedCount / $total chunks · State: ${ft.state}", style = MaterialTheme.typography.bodySmall)
+                            val pct = (frac * 100f).toInt().coerceIn(0, 100)
+                            Text(
+                                "$receivedCount / $total chunks ($pct%) via Wi-Fi Direct · ${ft.chunkSize / 1024} KB/chunk",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                             LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(6.dp))
-                            Text("SHA-256: ${ft.sha256Root.take(16)}…", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = ext.muted)
+                            Text(
+                                "SHA-256: ${ft.sha256Root.take(24)}…",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = ext.muted,
+                            )
+                            if (ft.state != "COMPLETED") {
+                                Button(
+                                    onClick = viewModel::resumeTransfer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Text("  Resume Transfer (${total - receivedCount} left)", fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }

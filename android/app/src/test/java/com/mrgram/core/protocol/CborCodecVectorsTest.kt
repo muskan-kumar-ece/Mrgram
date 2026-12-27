@@ -258,4 +258,85 @@ class CborCodecVectorsTest {
             assertEquals(row.getString("cbor_hex"), HexUtils.toHex(CborCodec.encodePacket(CborCodec.decodePacket(encoded))))
         }
     }
+
+    @Test
+    fun `matches Step 7 FILE_OFFER FILE_ACCEPT FILE_CHUNK CBOR parity vectors and bitmap sanitizers`() {
+        val step7 = loadJson("step7_file_vectors.json")
+
+        val fo = step7.getJSONObject("file_offer_payload")
+        val offerObj = FileOfferPayload(
+            transferId = HexUtils.fromHex(fo.getString("transfer_id_hex")),
+            fileName = fo.getString("file_name"),
+            mimeType = fo.getString("mime_type"),
+            totalSize = fo.getLong("total_size"),
+            chunkSize = fo.getInt("chunk_size"),
+            totalChunks = fo.getInt("total_chunks"),
+            sha256Root = HexUtils.fromHex(fo.getString("sha256_root_hex")),
+            thumbWebp = HexUtils.fromHex(fo.getString("thumb_webp_hex")),
+            p2pPort = fo.getInt("p2p_port"),
+            p2pPin = fo.getString("p2p_pin"),
+        )
+        val foBytes = CborCodec.encodeFileOffer(offerObj)
+        assertEquals(fo.getString("cbor_hex"), HexUtils.toHex(foBytes))
+        val foDecoded = CborCodec.decodeFileOffer(foBytes)
+        assertEquals(offerObj.fileName, foDecoded.fileName)
+        assertEquals(offerObj.totalChunks, foDecoded.totalChunks)
+
+        val fa = step7.getJSONObject("file_accept_payload")
+        val acceptObj = FileAcceptPayload(
+            transferId = HexUtils.fromHex(fa.getString("transfer_id_hex")),
+            haveBitmap = HexUtils.fromHex(fa.getString("have_bitmap_hex")),
+            wifiDirectSupported = fa.getBoolean("wifi_direct_supported"),
+            p2pPin = fa.getString("p2p_pin"),
+            completed = fa.getBoolean("completed"),
+        )
+        val faBytes = CborCodec.encodeFileAccept(acceptObj)
+        assertEquals(fa.getString("cbor_hex"), HexUtils.toHex(faBytes))
+        val faDecoded = CborCodec.decodeFileAccept(faBytes)
+        assertEquals(acceptObj.wifiDirectSupported, faDecoded.wifiDirectSupported)
+        assertEquals("110", ChunkBitmap.fromPackedBytes(faDecoded.haveBitmap, 3))
+        assertEquals(listOf(2), ChunkBitmap.missingIndices("110", 3))
+        assertEquals("03", HexUtils.toHex(ChunkBitmap.toPackedBytes("110", 3)))
+
+        val fc = step7.getJSONObject("file_chunk_payload")
+        val chunkObj = FileChunkPayload(
+            transferId = HexUtils.fromHex(fc.getString("transfer_id_hex")),
+            chunkIndex = fc.getInt("chunk_index"),
+            chunkSha256 = HexUtils.fromHex(fc.getString("chunk_sha256_hex")),
+            chunkData = HexUtils.fromHex(fc.getString("chunk_data_hex")),
+            isLast = fc.getBoolean("is_last"),
+        )
+        val fcBytes = CborCodec.encodeFileChunk(chunkObj)
+        assertEquals(fc.getString("cbor_hex"), HexUtils.toHex(fcBytes))
+        assertEquals(chunkObj.chunkIndex, CborCodec.decodeFileChunk(fcBytes).chunkIndex)
+
+        val pkts = step7.getJSONArray("packets")
+        for (i in 0 until pkts.length()) {
+            val row = pkts.getJSONObject(i)
+            val name = row.getString("name")
+            val pkt = MrGramPacket(
+                v = row.getInt("v"),
+                type = PacketType.fromCode(row.getInt("type")),
+                packetId = HexUtils.fromHex(row.getString("packet_id_hex")),
+                msgId = HexUtils.fromHex(row.getString("msg_id_hex")),
+                priority = row.getInt("priority"),
+                hopCount = row.getInt("hop_count"),
+                hopLimit = row.getInt("hop_limit"),
+                createdAt = row.getLong("created_at"),
+                expiresAt = row.getLong("expires_at"),
+                copiesLeft = row.getInt("copies_left"),
+                destTag = HexUtils.fromHex(row.getString("dest_tag_hex")),
+                routeHint = RouteHint.fromCode(row.getInt("route_hint")),
+                powNonce = row.getLong("pow_nonce"),
+                payloadCiphertext = HexUtils.fromHex(row.getString("payload_ciphertext_hex")),
+            )
+            val encoded = CborCodec.encodePacket(pkt)
+            assertEquals("Packet CBOR for $name", row.getString("cbor_hex"), HexUtils.toHex(encoded))
+            assertEquals(row.getString("cbor_hex"), HexUtils.toHex(CborCodec.encodePacket(CborCodec.decodePacket(encoded))))
+        }
+
+        // Path traversal sanitization check (S7-H3)
+        assertEquals("secret.txt", InputSanitizer.sanitizeFileName("../../etc/passwd/../../../secret.txt"))
+        assertEquals("file.bin", InputSanitizer.sanitizeFileName(".."))
+    }
 }

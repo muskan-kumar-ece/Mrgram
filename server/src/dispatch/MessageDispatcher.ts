@@ -107,6 +107,9 @@ export class MessageDispatcher {
     if (pkt.type === PacketType.BLOOM_REQ || pkt.type === PacketType.BLOOM_RES) {
       return { ok: false, error: 'BLOOM_REQ/BLOOM_RES are BLE-local DTN sync frames and cannot be uploaded' };
     }
+    if (pkt.type === PacketType.FILE_CHUNK) {
+      return { ok: false, error: 'FILE_CHUNK is P2P/local only and cannot be uploaded over WebSocket' };
+    }
     if (pkt.payload_ciphertext.length > 32 * 1024) {
       return { ok: false, error: 'Payload exceeds 32 KB limit' };
     }
@@ -205,7 +208,14 @@ export class MessageDispatcher {
     }
 
     // 3. Step 5 Dual-Bridge lookup via RedisLeaseStore (offline Target D reachable behind Bridge G2)
-    if (pkt.type === PacketType.MSG || pkt.type === PacketType.SOS_FLARE || pkt.type === PacketType.ACK) {
+    if (
+      pkt.type === PacketType.MSG ||
+      pkt.type === PacketType.SOS_FLARE ||
+      pkt.type === PacketType.ACK ||
+      pkt.type === PacketType.FILE_OFFER ||
+      pkt.type === PacketType.FILE_ACCEPT ||
+      pkt.type === PacketType.FILE_RESUME
+    ) {
       const existingPending = this.pendingDeliveries.get(msgIdHex);
       if (existingPending) {
         this.socketManager.sendJson(sender, {

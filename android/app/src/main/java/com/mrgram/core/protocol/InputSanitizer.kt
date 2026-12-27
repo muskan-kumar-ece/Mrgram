@@ -27,4 +27,13 @@ object InputSanitizer {
         if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
         return lat to lon
     }
+
+    fun sanitizeFileName(raw: String, maxLen: Int = 80): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+        val clean = sanitizeLabel(base, maxLen)
+            .replace("..", "_")
+            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+            .trim('.', '_', '-', ' ')
+        return clean.ifBlank { "file.bin" }
+    }
 }

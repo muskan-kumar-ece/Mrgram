@@ -107,17 +107,23 @@ sealed class IncomingPacketResult {
         val rawBytes: ByteArray,
         val fromPeerAddress: String,
     ) : IncomingPacketResult()
+    data class FilePacketReceived(
+        val contact: ContactEntity,
+        val packet: MrGramPacket,
+        val fromPeerAddress: String,
+    ) : IncomingPacketResult()
     data class AckApplied(val msgId: String) : IncomingPacketResult()
     data class Forward(val directive: ForwardDirective) : IncomingPacketResult()
 }
 
 /**
- * Unified Step 2–5 packet engine handling:
- * - 1-on-1 E2EE MSG & ACK with multi-hop forwarding (hopLimit=7) & symmetric neighbor_routes
+ * Unified Step 2–7 packet engine handling:
+ * - 1-on-1 E2EE MSG (Text/Voice/Location) & ACK with multi-hop forwarding & symmetric neighbor_routes
  * - Serverless Crowd Channels (#topic) with HKDF topic sealing & Hashcash PowStamp verification
  * - Priority-0 SOS Flares (GPS + battery %, 60s per-sender cooldown, min_hops deduplication)
  * - Step 4 GW_BEACON gradient updates & Cloud Relay AT_SERVER status tracking
  * - Step 5 Dual-Bridge REACH_LEASE, BRIDGE_DELIVER, REACH_FAILED & 5-stage route_trace
+ * - Step 7 FILE_OFFER / FILE_ACCEPT / FILE_CHUNK / FILE_RESUME E2EE dispatch
  */
 @Singleton
 class DirectMessageEngine @Inject constructor(
@@ -130,6 +136,7 @@ class DirectMessageEngine @Inject constructor(
     private val sosFlareDao: SosFlareDao? = null,
     private val dtnOutboxDao: DtnOutboxDao? = null,
     private val gatewayDao: GatewayDao? = null,
+    private val mediaProcessor: com.mrgram.daemon.media.MediaProcessor? = null,
 ) {
     private val random = SecureRandom()
     private val traceMutex = Mutex()
@@ -190,6 +197,197 @@ class DirectMessageEngine @Inject constructor(
             packetType = PacketType.MSG,
             createdAtSec = nowSec,
         )
+    }
+
+    suspend fun prepareOutboundVoice(
+        contactId: String,
+        mimeType: String,
+        durationMs: Int,
+        audioBytes: ByteArray,
+        savedLocalPath: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): OutboundFrame {
+        require(audioBytes.isNotEmpty() && audioBytes.size <= 20 * 1024) { "Voice clip exceeds BLE/DTN budget" }
+        val myIdentity = identityDao.getIdentity() ?: error("Identity missing")
+        val contact = contactDao.getById(contactId) ?: error("Contact not found: $contactId")
+
+        val msgIdBytes = randomBytes(16)
+        val packetIdBytes = randomBytes(16)
+        val msgIdHex = HexUtils.toHex(msgIdBytes)
+        val packetIdHex = HexUtils.toHex(packetIdBytes)
+
+        val secret = HexUtils.fromHex(contact.sharedRendezvousSecret)
+        val destTag = RotatingTagGenerator.deriveDestTag(secret, nowSec)
+        val wirePlain = com.mrgram.core.protocol.StructuredMediaCodec.encodeVoiceWireJson(mimeType, durationMs, audioBytes)
+        val wireBytes = encodeEncryptedMsg(
+            contact = contact,
+            msgIdBytes = msgIdBytes,
+            packetIdBytes = packetIdBytes,
+            plaintext = wirePlain,
+            createdAtSec = nowSec,
+            destTagTimeSec = nowSec,
+        )
+
+        val localRef = com.mrgram.core.protocol.StructuredMediaCodec.encodeVoiceLocalRef(mimeType, durationMs, savedLocalPath)
+        val trace = appendTrace("[]", DeliveryStatus.QUEUED.name, nowSec, "Voice note queued (${(durationMs / 1000.0).coerceAtLeast(0.5)}s)")
+        messageDao.insertIgnore(
+            MessageEntity(
+                msgId = msgIdHex,
+                chatId = contact.userId,
+                senderId = myIdentity.uid,
+                isChannel = false,
+                bodyOrMediaRef = localRef,
+                mediaType = com.mrgram.core.protocol.MediaKind.VOICE.name,
+                status = DeliveryStatus.QUEUED.name,
+                routeTrace = trace,
+                timestamp = nowSec,
+                unread = false,
+            )
+        )
+        seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
+        return OutboundFrame(
+            msgId = msgIdHex,
+            packetId = packetIdHex,
+            wireBytes = wireBytes,
+            priority = Priority.TEXT_VOICE,
+            destTagHex = HexUtils.toHex(destTag),
+            packetType = PacketType.MSG,
+            createdAtSec = nowSec,
+        )
+    }
+
+    suspend fun prepareOutboundLocation(
+        contactId: String,
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Int = 0,
+        label: String = "Shared Location Pin",
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): OutboundFrame {
+        val myIdentity = identityDao.getIdentity() ?: error("Identity missing")
+        val contact = contactDao.getById(contactId) ?: error("Contact not found: $contactId")
+
+        val msgIdBytes = randomBytes(16)
+        val packetIdBytes = randomBytes(16)
+        val msgIdHex = HexUtils.toHex(msgIdBytes)
+        val packetIdHex = HexUtils.toHex(packetIdBytes)
+
+        val secret = HexUtils.fromHex(contact.sharedRendezvousSecret)
+        val destTag = RotatingTagGenerator.deriveDestTag(secret, nowSec)
+        val wirePlain = com.mrgram.core.protocol.StructuredMediaCodec.encodeLocationWireJson(latitude, longitude, accuracyMeters, label)
+        val wireBytes = encodeEncryptedMsg(
+            contact = contact,
+            msgIdBytes = msgIdBytes,
+            packetIdBytes = packetIdBytes,
+            plaintext = wirePlain,
+            createdAtSec = nowSec,
+            destTagTimeSec = nowSec,
+        )
+
+        val localRef = wirePlain.removePrefix("mrgram-media:v1:")
+        val trace = appendTrace("[]", DeliveryStatus.QUEUED.name, nowSec, "Location pin queued")
+        messageDao.insertIgnore(
+            MessageEntity(
+                msgId = msgIdHex,
+                chatId = contact.userId,
+                senderId = myIdentity.uid,
+                isChannel = false,
+                bodyOrMediaRef = localRef,
+                mediaType = com.mrgram.core.protocol.MediaKind.LOCATION.name,
+                status = DeliveryStatus.QUEUED.name,
+                routeTrace = trace,
+                timestamp = nowSec,
+                unread = false,
+            )
+        )
+        seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
+        return OutboundFrame(
+            msgId = msgIdHex,
+            packetId = packetIdHex,
+            wireBytes = wireBytes,
+            priority = Priority.TEXT_VOICE,
+            destTagHex = HexUtils.toHex(destTag),
+            packetType = PacketType.MSG,
+            createdAtSec = nowSec,
+        )
+    }
+
+    suspend fun encodeEncryptedFileFrame(
+        contact: ContactEntity,
+        type: PacketType,
+        msgIdBytes: ByteArray,
+        payloadBytes: ByteArray,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): OutboundFrame {
+        require(
+            type == PacketType.FILE_OFFER ||
+                type == PacketType.FILE_ACCEPT ||
+                type == PacketType.FILE_CHUNK ||
+                type == PacketType.FILE_RESUME
+        ) { "Unsupported file packet type: $type" }
+        val packetIdBytes = randomBytes(16)
+        val packetIdHex = HexUtils.toHex(packetIdBytes)
+        val msgIdHex = HexUtils.toHex(msgIdBytes)
+        val secret = HexUtils.fromHex(contact.sharedRendezvousSecret)
+        val destTag = RotatingTagGenerator.deriveDestTag(secret, nowSec)
+        val aad = CborCodec.encodePacketAad(
+            PacketAadInput(
+                v = MrGramPacket.PROTOCOL_VERSION,
+                type = type,
+                msgId = msgIdBytes,
+                destTag = destTag,
+                createdAt = nowSec,
+            )
+        )
+        val sealed = CryptoManager.sealXChaCha20(secret, payloadBytes, aad)
+        val hopLimit = if (type == PacketType.FILE_CHUNK) 1 else 4
+        val ttlSec = if (type == PacketType.FILE_CHUNK) 3600L else MESSAGE_TTL_SEC
+        val wireBytes = CborCodec.encodePacket(
+            MrGramPacket(
+                v = MrGramPacket.PROTOCOL_VERSION,
+                type = type,
+                packetId = packetIdBytes,
+                msgId = msgIdBytes,
+                priority = Priority.FILE_CHUNK,
+                hopCount = 0,
+                hopLimit = hopLimit,
+                createdAt = nowSec,
+                expiresAt = nowSec + ttlSec,
+                copiesLeft = 1,
+                destTag = destTag,
+                routeHint = RouteHint.LOCAL,
+                powNonce = 0L,
+                payloadCiphertext = sealed,
+            )
+        )
+        seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
+        return OutboundFrame(
+            msgId = msgIdHex,
+            packetId = packetIdHex,
+            wireBytes = wireBytes,
+            priority = Priority.FILE_CHUNK,
+            destTagHex = HexUtils.toHex(destTag),
+            packetType = type,
+            createdAtSec = nowSec,
+        )
+    }
+
+    fun decryptContactPayload(contact: ContactEntity, pkt: MrGramPacket): ByteArray? {
+        val secret = runCatching { HexUtils.fromHex(contact.sharedRendezvousSecret) }.getOrNull() ?: return null
+        val aad = CborCodec.encodePacketAad(
+            PacketAadInput(
+                v = pkt.v,
+                type = pkt.type,
+                msgId = pkt.msgId,
+                destTag = pkt.destTag,
+                createdAt = pkt.createdAt,
+            )
+        )
+        return try {
+            CryptoManager.openXChaCha20(secret, pkt.payloadCiphertext, aad)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -375,6 +573,23 @@ class DirectMessageEngine @Inject constructor(
         message: MessageEntity,
         nowSec: Long = System.currentTimeMillis() / 1000L,
     ): OutboundFrame? {
+        if (message.mediaType == com.mrgram.core.protocol.MediaKind.IMAGE.name ||
+            message.mediaType == com.mrgram.core.protocol.MediaKind.FILE.name
+        ) {
+            return null // Resumed via FileTransferManager FILE_OFFER / FILE_RESUME
+        }
+        val plaintext = when (message.mediaType) {
+            com.mrgram.core.protocol.MediaKind.VOICE.name -> {
+                val local = com.mrgram.core.protocol.StructuredMediaCodec.decodeLocalVoiceOrNull(message.bodyOrMediaRef)
+                    ?: return null
+                val file = java.io.File(local.localFilePath)
+                if (!file.exists()) return null
+                val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+                com.mrgram.core.protocol.StructuredMediaCodec.encodeVoiceWireJson(local.mimeType, local.durationMs, bytes)
+            }
+            com.mrgram.core.protocol.MediaKind.LOCATION.name -> "mrgram-media:v1:${message.bodyOrMediaRef}"
+            else -> message.bodyOrMediaRef
+        }
         val contact = contactDao.getById(message.chatId) ?: return null
         val msgIdBytes = HexUtils.fromHex(message.msgId)
         if (msgIdBytes.size != 16) return null
@@ -386,7 +601,7 @@ class DirectMessageEngine @Inject constructor(
             contact = contact,
             msgIdBytes = msgIdBytes,
             packetIdBytes = packetIdBytes,
-            plaintext = message.bodyOrMediaRef,
+            plaintext = plaintext,
             createdAtSec = message.timestamp,
             destTagTimeSec = nowSec,
         )
@@ -750,8 +965,11 @@ class DirectMessageEngine @Inject constructor(
             return IncomingPacketResult.Dropped
         }
 
-        // Enforce per-neighbor BLE token-bucket rate limiter (Priority 0 SOS & authenticated Cloud Relay bypass BLE cap)
-        if (fromPeerAddress != CLOUD_PEER_ADDRESS && !rateLimiter.allowNeighborPacket(fromPeerAddress, pkt.priority, nowMs)) {
+        // Enforce per-neighbor BLE token-bucket rate limiter (Priority 0 SOS, authenticated Cloud Relay,
+        // and high-speed Wi-Fi Direct FILE_CHUNK TCP streams bypass the low-rate BLE cap)
+        val bypassBleRateCap = fromPeerAddress == CLOUD_PEER_ADDRESS ||
+            (fromPeerAddress == WIFI_DIRECT_PEER_ADDRESS && pkt.type == PacketType.FILE_CHUNK)
+        if (!bypassBleRateCap && !rateLimiter.allowNeighborPacket(fromPeerAddress, pkt.priority, nowMs)) {
             return IncomingPacketResult.Dropped
         }
 
@@ -823,8 +1041,40 @@ class DirectMessageEngine @Inject constructor(
             PacketType.SOS_FLARE -> handleIncomingSosFlare(pkt, rawBytes, fromPeerAddress, nowSec, nowMs)
             PacketType.MSG -> handleIncomingMsgOrChannel(pkt, rawBytes, fromPeerLabel, fromPeerAddress, rssi, nowSec)
             PacketType.ACK -> handleIncomingAck(pkt, fromPeerLabel, fromPeerAddress, nowSec)
-            else -> IncomingPacketResult.Dropped // FILE arrives in Step 7
+            PacketType.FILE_OFFER,
+            PacketType.FILE_ACCEPT,
+            PacketType.FILE_CHUNK,
+            PacketType.FILE_RESUME -> handleIncomingFilePacket(pkt, fromPeerAddress, nowSec)
+            else -> IncomingPacketResult.Dropped
         }
+    }
+
+    private suspend fun handleIncomingFilePacket(
+        pkt: MrGramPacket,
+        fromPeerAddress: String,
+        nowSec: Long,
+    ): IncomingPacketResult {
+        if (pkt.type == PacketType.FILE_CHUNK && fromPeerAddress == CLOUD_PEER_ADDRESS) {
+            return IncomingPacketResult.Dropped
+        }
+        val contacts = contactDao.getAllSnapshot()
+        val matchedContact = contacts.firstOrNull { contact ->
+            val secret = runCatching { HexUtils.fromHex(contact.sharedRendezvousSecret) }.getOrNull()
+                ?: return@firstOrNull false
+            tagMatchesForPacket(secret, pkt, nowSec)
+        }
+        if (matchedContact != null) {
+            return IncomingPacketResult.FilePacketReceived(
+                contact = matchedContact,
+                packet = pkt,
+                fromPeerAddress = fromPeerAddress,
+            )
+        }
+        if (pkt.type == PacketType.FILE_CHUNK) {
+            return IncomingPacketResult.Dropped
+        }
+        val forward = buildForwardDirective(pkt, fromPeerAddress, forceFlood = false)
+        return if (forward != null) IncomingPacketResult.Forward(forward) else IncomingPacketResult.Dropped
     }
 
     suspend fun pruneOldData(nowSec: Long = System.currentTimeMillis() / 1000L) {
@@ -934,8 +1184,27 @@ class DirectMessageEngine @Inject constructor(
             return IncomingPacketResult.Dropped
         }
 
-        val body = String(plaintextBytes, Charsets.UTF_8)
+        val rawBody = String(plaintextBytes, Charsets.UTF_8)
         val msgIdHex = HexUtils.toHex(pkt.msgId)
+        val voice = com.mrgram.core.protocol.StructuredMediaCodec.decodeWireVoiceOrNull(rawBody)
+        val loc = if (voice == null) com.mrgram.core.protocol.StructuredMediaCodec.decodeLocationOrNull(rawBody) else null
+        val (mediaType, body) = when {
+            voice != null -> {
+                val savedPath = mediaProcessor?.saveVoiceBytes(msgIdHex, voice.mimeType, voice.audioBytes).orEmpty()
+                com.mrgram.core.protocol.MediaKind.VOICE.name to
+                    com.mrgram.core.protocol.StructuredMediaCodec.encodeVoiceLocalRef(voice.mimeType, voice.durationMs, savedPath)
+            }
+            loc != null -> {
+                com.mrgram.core.protocol.MediaKind.LOCATION.name to
+                    com.mrgram.core.protocol.StructuredMediaCodec.encodeLocationWireJson(
+                        loc.latitude,
+                        loc.longitude,
+                        loc.accuracyMeters,
+                        loc.label,
+                    ).removePrefix("mrgram-media:v1:")
+            }
+            else -> com.mrgram.core.protocol.MediaKind.TEXT.name to rawBody
+        }
         val rssiNote = if (rssi != null) " (${rssi} dBm)" else ""
         val totalHops = bridgeHopCount ?: (pkt.hopCount + 1)
         val note = if (bridgeHopCount != null) {
@@ -951,7 +1220,7 @@ class DirectMessageEngine @Inject constructor(
             senderId = matchedContact.userId,
             isChannel = false,
             bodyOrMediaRef = body,
-            mediaType = "TEXT",
+            mediaType = mediaType,
             status = DeliveryStatus.DELIVERED.name,
             routeTrace = trace,
             timestamp = pkt.createdAt,
@@ -1437,6 +1706,7 @@ class DirectMessageEngine @Inject constructor(
 
     companion object {
         const val CLOUD_PEER_ADDRESS = "CLOUD_RELAY"
+        const val WIFI_DIRECT_PEER_ADDRESS = "WIFI_DIRECT"
         const val BRIDGE_RECEIPT_MARKER: Byte = 0xFE.toByte()
         const val MAX_TEXT_BYTES = 16 * 1024
         const val DIRECT_MSG_HOP_LIMIT = 7

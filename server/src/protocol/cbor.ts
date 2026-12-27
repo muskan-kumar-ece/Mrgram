@@ -75,6 +75,35 @@ export interface BloomSyncPayload {
   sender_node_id: Uint8Array; // 0 or 6B
 }
 
+export interface FileOfferPayload {
+  transfer_id: Uint8Array; // 16B
+  file_name: string;
+  mime_type: string;
+  total_size: number;
+  chunk_size: number; // 1024..31744
+  total_chunks: number; // 1..2048
+  sha256_root: Uint8Array; // 32B
+  thumb_webp: Uint8Array; // 0..14336 (<= 14 KB)
+  p2p_port: number; // 0..65535
+  p2p_pin: string; // <= 32 chars
+}
+
+export interface FileAcceptPayload {
+  transfer_id: Uint8Array; // 16B
+  have_bitmap: Uint8Array; // ceil(total_chunks/8) .. 256B
+  wifi_direct_supported: boolean;
+  p2p_pin: string; // <= 32 chars
+  completed: boolean;
+}
+
+export interface FileChunkPayload {
+  transfer_id: Uint8Array; // 16B
+  chunk_index: number;
+  chunk_sha256: Uint8Array; // 32B
+  chunk_data: Uint8Array; // 1..31744
+  is_last: boolean;
+}
+
 export interface QrContactPayload {
   v: number;
   uid: Uint8Array; // 16B
@@ -339,4 +368,149 @@ export function encodeQrContact(p: QrContactPayload): Uint8Array {
 export function encodeQrUri(p: QrContactPayload): string {
   const raw = encodeQrContact(p);
   return `mrgram://v1/${Buffer.from(raw).toString('base64url')}`;
+}
+
+export const STEP7_MAX_FILE_BYTES = 50 * 1024 * 1024;
+export const STEP7_MAX_CHUNK_BYTES = 31_744;
+export const STEP7_DEFAULT_CHUNK_BYTES = 30 * 1024;
+export const STEP7_MAX_CHUNKS = 2048;
+export const STEP7_MAX_THUMB_BYTES = 14 * 1024;
+
+export function encodeFileOffer(p: FileOfferPayload): Uint8Array {
+  const m = new Map<number, unknown>([
+    [0, p.transfer_id],
+    [1, p.file_name],
+    [2, p.mime_type],
+    [3, p.total_size],
+    [4, p.chunk_size],
+    [5, p.total_chunks],
+    [6, p.sha256_root],
+    [7, p.thumb_webp],
+    [8, p.p2p_port],
+    [9, p.p2p_pin],
+  ]);
+  return encode(m, CANONICAL_OPTIONS);
+}
+
+export function decodeFileOffer(bytes: Uint8Array): FileOfferPayload {
+  const m = decode(bytes, CANONICAL_OPTIONS) as Map<number, unknown>;
+  if (!(m instanceof Map)) throw new Error('Expected CBOR map for FILE_OFFER');
+  const p: FileOfferPayload = {
+    transfer_id: m.get(0) as Uint8Array,
+    file_name: m.get(1) as string,
+    mime_type: m.get(2) as string,
+    total_size: m.get(3) as number,
+    chunk_size: m.get(4) as number,
+    total_chunks: m.get(5) as number,
+    sha256_root: m.get(6) as Uint8Array,
+    thumb_webp: m.get(7) as Uint8Array,
+    p2p_port: m.get(8) as number,
+    p2p_pin: m.get(9) as string,
+  };
+  if (!(p.transfer_id instanceof Uint8Array) || p.transfer_id.length !== 16) {
+    throw new Error('transfer_id must be 16 bytes');
+  }
+  if (typeof p.file_name !== 'string' || p.file_name.length === 0 || p.file_name.length > 128) {
+    throw new Error('file_name length out of bounds');
+  }
+  if (typeof p.mime_type !== 'string' || p.mime_type.length === 0 || p.mime_type.length > 64) {
+    throw new Error('mime_type length out of bounds');
+  }
+  if (!Number.isInteger(p.total_size) || p.total_size < 1 || p.total_size > STEP7_MAX_FILE_BYTES) {
+    throw new Error('total_size out of bounds');
+  }
+  if (!Number.isInteger(p.chunk_size) || p.chunk_size < 1024 || p.chunk_size > STEP7_MAX_CHUNK_BYTES) {
+    throw new Error('chunk_size out of bounds');
+  }
+  if (!Number.isInteger(p.total_chunks) || p.total_chunks < 1 || p.total_chunks > STEP7_MAX_CHUNKS) {
+    throw new Error('total_chunks out of bounds');
+  }
+  if (!(p.sha256_root instanceof Uint8Array) || p.sha256_root.length !== 32) {
+    throw new Error('sha256_root must be 32 bytes');
+  }
+  if (!(p.thumb_webp instanceof Uint8Array) || p.thumb_webp.length > STEP7_MAX_THUMB_BYTES) {
+    throw new Error('thumb_webp exceeds 14 KB limit');
+  }
+  if (!Number.isInteger(p.p2p_port) || p.p2p_port < 0 || p.p2p_port > 65535) {
+    throw new Error('p2p_port out of bounds');
+  }
+  if (typeof p.p2p_pin !== 'string' || p.p2p_pin.length > 32) {
+    throw new Error('p2p_pin exceeds 32 chars');
+  }
+  return p;
+}
+
+export function encodeFileAccept(p: FileAcceptPayload): Uint8Array {
+  const m = new Map<number, unknown>([
+    [0, p.transfer_id],
+    [1, p.have_bitmap],
+    [2, p.wifi_direct_supported],
+    [3, p.p2p_pin],
+    [4, p.completed],
+  ]);
+  return encode(m, CANONICAL_OPTIONS);
+}
+
+export function decodeFileAccept(bytes: Uint8Array): FileAcceptPayload {
+  const m = decode(bytes, CANONICAL_OPTIONS) as Map<number, unknown>;
+  if (!(m instanceof Map)) throw new Error('Expected CBOR map for FILE_ACCEPT/RESUME');
+  const p: FileAcceptPayload = {
+    transfer_id: m.get(0) as Uint8Array,
+    have_bitmap: m.get(1) as Uint8Array,
+    wifi_direct_supported: m.get(2) as boolean,
+    p2p_pin: m.get(3) as string,
+    completed: m.get(4) as boolean,
+  };
+  if (!(p.transfer_id instanceof Uint8Array) || p.transfer_id.length !== 16) {
+    throw new Error('transfer_id must be 16 bytes');
+  }
+  if (!(p.have_bitmap instanceof Uint8Array) || p.have_bitmap.length > Math.ceil(STEP7_MAX_CHUNKS / 8)) {
+    throw new Error('have_bitmap length out of bounds');
+  }
+  if (typeof p.wifi_direct_supported !== 'boolean' || typeof p.completed !== 'boolean') {
+    throw new Error('boolean flags invalid');
+  }
+  if (typeof p.p2p_pin !== 'string' || p.p2p_pin.length > 32) {
+    throw new Error('p2p_pin exceeds 32 chars');
+  }
+  return p;
+}
+
+export function encodeFileChunk(p: FileChunkPayload): Uint8Array {
+  const m = new Map<number, unknown>([
+    [0, p.transfer_id],
+    [1, p.chunk_index],
+    [2, p.chunk_sha256],
+    [3, p.chunk_data],
+    [4, p.is_last],
+  ]);
+  return encode(m, CANONICAL_OPTIONS);
+}
+
+export function decodeFileChunk(bytes: Uint8Array): FileChunkPayload {
+  const m = decode(bytes, CANONICAL_OPTIONS) as Map<number, unknown>;
+  if (!(m instanceof Map)) throw new Error('Expected CBOR map for FILE_CHUNK');
+  const p: FileChunkPayload = {
+    transfer_id: m.get(0) as Uint8Array,
+    chunk_index: m.get(1) as number,
+    chunk_sha256: m.get(2) as Uint8Array,
+    chunk_data: m.get(3) as Uint8Array,
+    is_last: m.get(4) as boolean,
+  };
+  if (!(p.transfer_id instanceof Uint8Array) || p.transfer_id.length !== 16) {
+    throw new Error('transfer_id must be 16 bytes');
+  }
+  if (!Number.isInteger(p.chunk_index) || p.chunk_index < 0 || p.chunk_index >= STEP7_MAX_CHUNKS) {
+    throw new Error('chunk_index out of bounds');
+  }
+  if (!(p.chunk_sha256 instanceof Uint8Array) || p.chunk_sha256.length !== 32) {
+    throw new Error('chunk_sha256 must be 32 bytes');
+  }
+  if (!(p.chunk_data instanceof Uint8Array) || p.chunk_data.length === 0 || p.chunk_data.length > STEP7_MAX_CHUNK_BYTES) {
+    throw new Error('chunk_data length out of bounds');
+  }
+  if (typeof p.is_last !== 'boolean') {
+    throw new Error('is_last must be boolean');
+  }
+  return p;
 }

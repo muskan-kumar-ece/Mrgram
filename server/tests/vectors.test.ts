@@ -19,11 +19,17 @@ import {
 } from '../src/protocol/crypto.js';
 import {
   decodeBloomSync,
+  decodeFileAccept,
+  decodeFileChunk,
+  decodeFileOffer,
   decodeGwBeacon,
   decodeMrGramPacket,
   decodeReachFailed,
   decodeReachLease,
   encodeBloomSync,
+  encodeFileAccept,
+  encodeFileChunk,
+  encodeFileOffer,
   encodeGwBeacon,
   encodeMrGramPacket,
   encodePacketAad,
@@ -42,6 +48,7 @@ const cbor = JSON.parse(readFileSync(resolve(vectorsDir, 'cbor_packets.json'), '
 const srvAuth = JSON.parse(readFileSync(resolve(vectorsDir, 'server_auth_vectors.json'), 'utf8'));
 const step5 = JSON.parse(readFileSync(resolve(vectorsDir, 'step5_bridge_vectors.json'), 'utf8'));
 const step6 = JSON.parse(readFileSync(resolve(vectorsDir, 'step6_dtn_vectors.json'), 'utf8'));
+const step7 = JSON.parse(readFileSync(resolve(vectorsDir, 'step7_file_vectors.json'), 'utf8'));
 
 describe('MrGram v1 shared test vectors (TypeScript)', () => {
   it('derives deterministic Alice & Bob identities from BIP-39 mnemonics', () => {
@@ -278,6 +285,71 @@ describe('MrGram v1 shared test vectors (TypeScript)', () => {
     }
 
     for (const item of step6.packets) {
+      const encoded = encodeMrGramPacket({
+        v: item.v,
+        type: item.type,
+        packet_id: hexToBytes(item.packet_id_hex),
+        msg_id: hexToBytes(item.msg_id_hex),
+        priority: item.priority,
+        hop_count: item.hop_count,
+        hop_limit: item.hop_limit,
+        created_at: item.created_at,
+        expires_at: item.expires_at,
+        copies_left: item.copies_left,
+        dest_tag: hexToBytes(item.dest_tag_hex),
+        route_hint: item.route_hint,
+        pow_nonce: item.pow_nonce,
+        payload_ciphertext: hexToBytes(item.payload_ciphertext_hex),
+      });
+      expect(bytesToHex(encoded), item.name).toBe(item.cbor_hex);
+      const decoded = decodeMrGramPacket(encoded);
+      expect(bytesToHex(encodeMrGramPacket(decoded)), item.name).toBe(item.cbor_hex);
+    }
+  });
+
+  it('matches Step 7 FILE_OFFER, FILE_ACCEPT/RESUME, and FILE_CHUNK canonical CBOR parity vectors', () => {
+    const fo = step7.file_offer_payload;
+    const offerPayload = {
+      transfer_id: hexToBytes(fo.transfer_id_hex),
+      file_name: fo.file_name,
+      mime_type: fo.mime_type,
+      total_size: fo.total_size,
+      chunk_size: fo.chunk_size,
+      total_chunks: fo.total_chunks,
+      sha256_root: hexToBytes(fo.sha256_root_hex),
+      thumb_webp: hexToBytes(fo.thumb_webp_hex),
+      p2p_port: fo.p2p_port,
+      p2p_pin: fo.p2p_pin,
+    };
+    const foEncoded = encodeFileOffer(offerPayload);
+    expect(bytesToHex(foEncoded)).toBe(fo.cbor_hex);
+    expect(decodeFileOffer(foEncoded)).toEqual(offerPayload);
+
+    const fa = step7.file_accept_payload;
+    const acceptPayload = {
+      transfer_id: hexToBytes(fa.transfer_id_hex),
+      have_bitmap: hexToBytes(fa.have_bitmap_hex),
+      wifi_direct_supported: fa.wifi_direct_supported,
+      p2p_pin: fa.p2p_pin,
+      completed: fa.completed,
+    };
+    const faEncoded = encodeFileAccept(acceptPayload);
+    expect(bytesToHex(faEncoded)).toBe(fa.cbor_hex);
+    expect(decodeFileAccept(faEncoded)).toEqual(acceptPayload);
+
+    const fc = step7.file_chunk_payload;
+    const chunkPayload = {
+      transfer_id: hexToBytes(fc.transfer_id_hex),
+      chunk_index: fc.chunk_index,
+      chunk_sha256: hexToBytes(fc.chunk_sha256_hex),
+      chunk_data: hexToBytes(fc.chunk_data_hex),
+      is_last: fc.is_last,
+    };
+    const fcEncoded = encodeFileChunk(chunkPayload);
+    expect(bytesToHex(fcEncoded)).toBe(fc.cbor_hex);
+    expect(decodeFileChunk(fcEncoded)).toEqual(chunkPayload);
+
+    for (const item of step7.packets) {
       const encoded = encodeMrGramPacket({
         v: item.v,
         type: item.type,
