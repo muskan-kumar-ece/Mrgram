@@ -23,12 +23,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
@@ -48,11 +51,22 @@ interface ChunkPipeTransport {
     suspend fun ensureGroupServerReady(): Int
     suspend fun connectToPeerIfDiscovered(deviceNameHint: String? = null): String?
     suspend fun sendFrameToHost(host: String, port: Int, wireBytes: ByteArray): Boolean
+
+    /**
+     * Streams multiple length-prefixed frames over a single persistent TCP session when supported,
+     * invoking [streamLoop] with a `writeFrame(wireBytes)` sink. Defaults to per-frame fallback for test doubles.
+     */
+    suspend fun sendFramesOverSession(
+        host: String,
+        port: Int,
+        streamLoop: suspend (writeFrame: suspend (ByteArray) -> Boolean) -> Int,
+    ): Int = streamLoop { frame -> sendFrameToHost(host, port, frame) }
+
     suspend fun shutdown()
 }
 
 /**
- * Physical Wi-Fi Direct (`WifiP2pManager`) + length-prefixed TCP chunk pipe (`S7-H1`, `S7-H5`).
+ * Physical Wi-Fi Direct (`WifiP2pManager`) + length-prefixed TCP chunk pipe (`S7-H1`, `S7-H5`, `S7.1-H1`).
  * Automatically degrades cleanly when hardware/permissions are absent (`currentListenPort == 0`).
  */
 @Singleton
@@ -154,7 +168,7 @@ class WifiDirectTransport @Inject constructor(
 
     @SuppressLint("MissingPermission")
     override suspend fun connectToPeerIfDiscovered(deviceNameHint: String?): String? {
-        _groupOwnerHost.value?.let { return it }
+        _groupOwnerHost.value?.takeIf { it.isNotBlank() }?.let { return it }
         if (!isP2pSupported()) return null
         val mgr = p2pManager ?: return null
         val ch = p2pChannel ?: mgr.initialize(context, Looper.getMainLooper(), null).also { p2pChannel = it }
@@ -172,20 +186,34 @@ class WifiDirectTransport @Inject constructor(
             }
         }
 
-        val target = discoveredDevices.firstOrNull { dev ->
-            deviceNameHint.isNullOrBlank() || dev.deviceName.contains(deviceNameHint, ignoreCase = true)
-        } ?: discoveredDevices.firstOrNull() ?: return _groupOwnerHost.value
+        val snapshot = discoveredDevices
+        val cleanHint = deviceNameHint?.trim()?.takeIf { it.isNotEmpty() }
+        val target = if (cleanHint != null) {
+            snapshot.firstOrNull { dev -> dev.deviceName.contains(cleanHint, ignoreCase = true) }
+                ?: snapshot.singleOrNull()
+                ?: return _groupOwnerHost.value
+        } else {
+            snapshot.firstOrNull() ?: return _groupOwnerHost.value
+        }
 
-        val cfg = WifiP2pConfig().apply { deviceAddress = target.deviceAddress }
-        withTimeoutOrNull(5_000L) {
+        val cfg = WifiP2pConfig().apply {
+            deviceAddress = target.deviceAddress
+            // Client connects to the Group Owner hosting the ServerSocket at 192.168.49.1
+            groupOwnerIntent = 0
+        }
+        val connectInitiated = withTimeoutOrNull(5_000L) {
             suspendCancellableCoroutine { cont ->
                 mgr.connect(ch, cfg, object : WifiP2pManager.ActionListener {
                     override fun onSuccess() { if (cont.isActive) cont.resume(true) }
                     override fun onFailure(reason: Int) { if (cont.isActive) cont.resume(false) }
                 })
             }
+        } ?: false
+        if (!connectInitiated) return _groupOwnerHost.value
+
+        return _groupOwnerHost.value?.takeIf { it.isNotBlank() } ?: withTimeoutOrNull(GO_FORMATION_WAIT_MS) {
+            groupOwnerHost.first { !it.isNullOrBlank() }
         }
-        return _groupOwnerHost.value
     }
 
     override suspend fun sendFrameToHost(host: String, port: Int, wireBytes: ByteArray): Boolean =
@@ -196,8 +224,9 @@ class WifiDirectTransport @Inject constructor(
             runCatching {
                 Socket().use { sock ->
                     sock.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                    sock.tcpNoDelay = true
                     sock.soTimeout = IO_TIMEOUT_MS
-                    val dos = DataOutputStream(sock.getOutputStream())
+                    val dos = DataOutputStream(BufferedOutputStream(sock.getOutputStream()))
                     dos.writeInt(wireBytes.size)
                     dos.write(wireBytes)
                     dos.flush()
@@ -207,6 +236,40 @@ class WifiDirectTransport @Inject constructor(
                 Log.w(TAG, "Wi-Fi Direct TCP write failed to $host:$port", err)
             }.getOrDefault(false)
         }
+
+    override suspend fun sendFramesOverSession(
+        host: String,
+        port: Int,
+        streamLoop: suspend (writeFrame: suspend (ByteArray) -> Boolean) -> Int,
+    ): Int = withContext(Dispatchers.IO) {
+        if (host.isBlank() || port !in 1..65535) return@withContext 0
+        runCatching {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                sock.tcpNoDelay = true
+                sock.soTimeout = IO_TIMEOUT_MS
+                val dos = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 32 * 1024))
+                var bufferedFrames = 0
+                val count = streamLoop { wireBytes ->
+                    if (wireBytes.isEmpty() || wireBytes.size > MAX_TCP_FRAME_BYTES) {
+                        false
+                    } else {
+                        runCatching {
+                            dos.writeInt(wireBytes.size)
+                            dos.write(wireBytes)
+                            bufferedFrames++
+                            if (bufferedFrames % 4 == 0) dos.flush()
+                            true
+                        }.getOrDefault(false)
+                    }
+                }
+                runCatching { dos.flush() }
+                count
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Wi-Fi Direct persistent TCP session failed to $host:$port", err)
+        }.getOrDefault(0)
+    }
 
     override suspend fun shutdown() {
         serverMutex.withLock {
@@ -247,13 +310,13 @@ class WifiDirectTransport @Inject constructor(
                 runCatching {
                     client.use { s ->
                         s.soTimeout = IO_TIMEOUT_MS
-                        val dis = DataInputStream(s.getInputStream())
+                        val dis = DataInputStream(BufferedInputStream(s.getInputStream(), 32 * 1024))
                         while (!s.isClosed) {
                             val len = dis.readInt()
                             if (len <= 0 || len > MAX_TCP_FRAME_BYTES) break
                             val buf = ByteArray(len)
                             dis.readFully(buf)
-                            _incomingFrames.tryEmit(buf)
+                            _incomingFrames.emit(buf)
                         }
                     }
                 }
@@ -266,6 +329,7 @@ class WifiDirectTransport @Inject constructor(
         private const val MAX_TCP_FRAME_BYTES = 64 * 1024
         private const val CONNECT_TIMEOUT_MS = 4_000
         private const val IO_TIMEOUT_MS = 8_000
+        private const val GO_FORMATION_WAIT_MS = 4_000L
         const val DEFAULT_GO_IP = "192.168.49.1"
     }
 }

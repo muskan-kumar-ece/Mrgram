@@ -30,7 +30,11 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): MrGramDatabase =
         Room.databaseBuilder(context, MrGramDatabase::class.java, MrGramDatabase.DB_NAME)
-            .addMigrations(MrGramDatabase.MIGRATION_1_2, MrGramDatabase.MIGRATION_2_3)
+            .addMigrations(
+                MrGramDatabase.MIGRATION_1_2,
+                MrGramDatabase.MIGRATION_2_3,
+                MrGramDatabase.MIGRATION_3_4,
+            )
             .build()
 
     @Provides fun provideIdentityDao(db: MrGramDatabase): IdentityDao = db.identityDao()

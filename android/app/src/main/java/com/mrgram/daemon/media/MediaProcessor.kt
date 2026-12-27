@@ -83,6 +83,61 @@ class MediaProcessor @Inject constructor(
         return (currentMediaCacheBytes() + totalSize) <= MAX_TOTAL_CACHE_BYTES
     }
 
+    /**
+     * Prunes orphaned temp voice recordings, orphaned `.part` transfer fragments,
+     * and LRU completed/failed media files to keep total cache under [MAX_TOTAL_CACHE_BYTES]
+     * (and free at least [neededHeadroomBytes] when a new incoming file arrives).
+     */
+    suspend fun pruneMediaCacheIfNeeded(
+        activeFilePaths: Set<String> = emptySet(),
+        evictableMediaPathsLru: List<String> = emptyList(),
+        neededHeadroomBytes: Long = 0L,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<String> = withContext(Dispatchers.IO) {
+        val deletedPaths = ArrayList<String>()
+
+        // 1) Clean stale temporary voice recordings older than 1 hour
+        context.cacheDir.listFiles()?.forEach { f ->
+            if (f.name.startsWith("voice_tmp_") && (nowMs - f.lastModified()) > TEMP_VOICE_STALE_MS) {
+                if (f.delete()) deletedPaths.add(f.absolutePath)
+            }
+        }
+
+        // 2) Clean .part transfer files not backed by an active transfer (or older than 48h if orphaned)
+        transfersDirectory().listFiles()?.forEach { part ->
+            if (part.absolutePath !in activeFilePaths) {
+                if (part.delete()) deletedPaths.add(part.absolutePath)
+            }
+        }
+
+        val targetCap = (MAX_TOTAL_CACHE_BYTES - neededHeadroomBytes.coerceAtLeast(0L)).coerceAtLeast(0L)
+        if (currentMediaCacheBytes() <= targetCap) return@withContext deletedPaths
+
+        // 3) Evict explicitly passed completed/failed transfer files in LRU order first
+        for (path in evictableMediaPathsLru) {
+            if (currentMediaCacheBytes() <= targetCap) break
+            if (path.isBlank() || path in activeFilePaths) continue
+            val f = File(path)
+            if (f.exists() && f.delete()) {
+                deletedPaths.add(path)
+            }
+        }
+
+        // 4) Fallback LRU sweep across mediaDirectory() (excluding active paths and thumbnails while space still needed)
+        if (currentMediaCacheBytes() > targetCap) {
+            val candidates = mediaDirectory().listFiles()
+                ?.filter { it.isFile && it.absolutePath !in activeFilePaths }
+                ?.sortedWith(compareBy<File>({ it.name.startsWith("thumb_") }, { it.lastModified() }))
+                .orEmpty()
+            for (file in candidates) {
+                if (currentMediaCacheBytes() <= targetCap) break
+                if (file.delete()) deletedPaths.add(file.absolutePath)
+            }
+        }
+
+        deletedPaths
+    }
+
     suspend fun saveThumbnailBytes(transferIdHex: String, thumbBytes: ByteArray): String = withContext(Dispatchers.IO) {
         if (thumbBytes.isEmpty() || thumbBytes.size > FileOfferPayload.MAX_THUMB_BYTES) return@withContext ""
         val f = thumbnailFileForTransfer(transferIdHex)
@@ -110,6 +165,34 @@ class MediaProcessor @Inject constructor(
     suspend fun copyStreamIntoPrivateMedia(
         transferIdHex: String,
         rawFileName: String,
+        inputStream: java.io.InputStream,
+    ): File = withContext(Dispatchers.IO) {
+        val outFile = finalFileForTransfer(transferIdHex, rawFileName)
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        try {
+            outFile.outputStream().use { fos ->
+                while (true) {
+                    val read = inputStream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > FileOfferPayload.MAX_FILE_BYTES) {
+                        throw IllegalArgumentException("File exceeds 50 MB size limit")
+                    }
+                    fos.write(buf, 0, read)
+                }
+            }
+            require(total in 1L..FileOfferPayload.MAX_FILE_BYTES) { "File size out of bounds" }
+            outFile
+        } catch (t: Throwable) {
+            runCatching { outFile.delete() }
+            throw t
+        }
+    }
+
+    suspend fun copyStreamIntoPrivateMedia(
+        transferIdHex: String,
+        rawFileName: String,
         copyAction: (File) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val outFile = finalFileForTransfer(transferIdHex, rawFileName)
@@ -118,6 +201,38 @@ class MediaProcessor @Inject constructor(
             "File size out of bounds"
         }
         outFile
+    }
+
+    suspend fun createWebpThumbnailFromFile(
+        sourceFile: File,
+        maxBytes: Int = FileOfferPayload.MAX_THUMB_BYTES,
+    ): ByteArray = withContext(Dispatchers.Default) {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return@withContext ByteArray(0)
+        if (sourceFile.length() <= maxBytes && sourceFile.length() >= 12) {
+            val head = ByteArray(12)
+            val ok = runCatching {
+                FileInputStream(sourceFile).use { it.read(head) == 12 }
+            }.getOrDefault(false)
+            if (ok &&
+                String(head, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                String(head, 8, 4, Charsets.US_ASCII) == "WEBP"
+            ) {
+                return@withContext sourceFile.readBytes()
+            }
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext ByteArray(0)
+
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (maxDim / sample > 640) sample *= 2
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts)
+            ?: return@withContext ByteArray(0)
+        encodeBitmapToWebpThumb(decoded, maxBytes)
     }
 
     suspend fun createWebpThumbnail(
@@ -143,11 +258,14 @@ class MediaProcessor @Inject constructor(
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
         val decoded = BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size, decodeOpts)
             ?: return@withContext ByteArray(0)
+        encodeBitmapToWebpThumb(decoded, maxBytes)
+    }
 
+    private fun encodeBitmapToWebpThumb(decoded: Bitmap, maxBytes: Int): ByteArray {
         val scaled = scaleDownBitmap(decoded, MAX_THUMB_DIM_PX)
         if (scaled !== decoded) decoded.recycle()
 
-        try {
+        return try {
             @Suppress("DEPRECATION")
             val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Bitmap.CompressFormat.WEBP_LOSSY
@@ -159,7 +277,7 @@ class MediaProcessor @Inject constructor(
                 if (scaled.compress(format, quality, baos)) {
                     val out = baos.toByteArray()
                     if (out.isNotEmpty() && out.size <= maxBytes) {
-                        return@withContext out
+                        return out
                     }
                 }
             }
@@ -295,5 +413,6 @@ class MediaProcessor @Inject constructor(
     companion object {
         const val MAX_TOTAL_CACHE_BYTES = 250L * 1024L * 1024L
         private const val MAX_THUMB_DIM_PX = 320
+        private const val TEMP_VOICE_STALE_MS = 3_600_000L
     }
 }

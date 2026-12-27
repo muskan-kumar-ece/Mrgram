@@ -202,15 +202,19 @@ object CborCodec {
         )
     }
 
-    fun encodeFileAccept(p: FileAcceptPayload): ByteArray = encodeMap(
-        linkedMapOf(
+    fun encodeFileAccept(p: FileAcceptPayload): ByteArray {
+        val map = linkedMapOf<Int, Any>(
             0 to p.transferId,
             1 to p.haveBitmap,
             2 to p.wifiDirectSupported,
             3 to p.p2pPin,
             4 to p.completed,
         )
-    )
+        if (p.p2pPort > 0) {
+            map[5] = p.p2pPort.toLong()
+        }
+        return encodeMap(map)
+    }
 
     fun decodeFileAccept(bytes: ByteArray): FileAcceptPayload {
         require(bytes.size <= 2048) { "FILE_ACCEPT/RESUME payload too large" }
@@ -221,6 +225,7 @@ object CborCodec {
             wifiDirectSupported = m.requireBoolean(2),
             p2pPin = m.requireString(3),
             completed = m.requireBoolean(4),
+            p2pPort = (m[5] as? Long)?.toInt() ?: 0,
         )
     }
 

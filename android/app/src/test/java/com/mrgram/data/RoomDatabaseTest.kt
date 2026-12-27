@@ -226,4 +226,58 @@ class RoomDatabaseTest {
             dbFile.delete()
         }
     }
+
+    @Test
+    fun `Room MIGRATION_3_4 preserves file_transfers rows and adds role and p2p hint defaults`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbFile = context.getDatabasePath("migration_test_v3_v4.db")
+        dbFile.delete()
+        try {
+            val raw = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+            raw.execSQL(
+                """
+                CREATE TABLE file_transfers (
+                    transfer_id TEXT NOT NULL PRIMARY KEY,
+                    msg_id TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    sha256_root TEXT NOT NULL,
+                    chunk_size INTEGER NOT NULL,
+                    total_chunks INTEGER NOT NULL,
+                    received_bitmap TEXT NOT NULL,
+                    state TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            raw.execSQL(
+                "INSERT INTO file_transfers VALUES ('tx99', 'm99', '/data/part.bin', 'abc123', 30720, 10, '1110000000', 'PAUSED')"
+            )
+            raw.version = 3
+            raw.close()
+
+            val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name(dbFile.name)
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(4) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {}
+                        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                            MrGramDatabase.MIGRATION_3_4.migrate(db)
+                        }
+                    })
+                    .build()
+            )
+            val sdb = helper.writableDatabase
+            sdb.query("SELECT transfer_id, state, role, p2p_port, p2p_pin, updated_at FROM file_transfers WHERE transfer_id = 'tx99'").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("tx99", c.getString(0))
+                assertEquals("PAUSED", c.getString(1))
+                assertEquals("RECEIVER", c.getString(2))
+                assertEquals(0, c.getInt(3))
+                assertEquals("", c.getString(4))
+                assertEquals(0L, c.getLong(5))
+            }
+            helper.close()
+        } finally {
+            dbFile.delete()
+        }
+    }
 }

@@ -256,9 +256,13 @@ class S8ViewModel @Inject constructor(
     }
 
     fun sendAttachmentUri(context: Context, uri: Uri, fallbackMime: String) {
+        if (isChannelMode) {
+            _sendError.value = "Attachments are 1-on-1 E2EE only"
+            return
+        }
         viewModelScope.launch {
             runCatching {
-                val resolved = withContext(Dispatchers.IO) {
+                val meta = withContext(Dispatchers.IO) {
                     val mime = context.contentResolver.getType(uri) ?: fallbackMime
                     var displayName = "attachment.bin"
                     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -267,11 +271,14 @@ class S8ViewModel @Inject constructor(
                             if (idx >= 0) displayName = c.getString(idx) ?: displayName
                         }
                     }
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("Unable to read selected file")
-                    Triple(displayName, mime, bytes)
+                    displayName to mime
                 }
-                chatRepository.sendAttachmentBytes(chatId, resolved.first, resolved.second, resolved.third)
+                chatRepository.sendAttachmentStream(
+                    contactId = chatId,
+                    fileName = meta.first,
+                    mimeType = meta.second,
+                    openStream = { context.contentResolver.openInputStream(uri) },
+                )
             }.onFailure { err ->
                 _sendError.value = err.message ?: "Unable to read attachment"
             }
@@ -281,8 +288,8 @@ class S8ViewModel @Inject constructor(
     fun toggleVoiceRecording() {
         val controller = voiceAudioController ?: return
         if (controller.isRecording.value) {
-            val clip = controller.stopRecording() ?: return
             viewModelScope.launch {
+                val clip = controller.stopRecordingAsync() ?: return@launch
                 runCatching {
                     chatRepository.sendVoiceNote(chatId, clip.mimeType, clip.durationMs, clip.bytes)
                 }.onFailure { err ->

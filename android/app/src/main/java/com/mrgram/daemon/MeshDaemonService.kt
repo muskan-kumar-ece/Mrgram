@@ -108,6 +108,7 @@ class MeshDaemonService : Service() {
     @Volatile private var lastBridgeAdvertising = false
     @Volatile private var lastSentBridgeStatus: Triple<String, Boolean, Boolean>? = null
     @Volatile private var lastSyncedTags: List<String>? = null
+    private val lastFileResumeAttemptMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val btStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -328,6 +329,7 @@ class MeshDaemonService : Service() {
                 delay(OUTBOUND_SWEEP_INTERVAL_MS)
                 directMessageEngine.pruneOldData()
                 dtnSyncLoop.pruneExpired()
+                fileTransferManager.pruneMediaCache()
                 bridgeRepository.resetDailyQuotaIfNewDay()
                 if (cloudRelayClient.isAuthenticated.value) {
                     pushRecoverySubscriptionsIfChanged(force = false)
@@ -708,23 +710,43 @@ class MeshDaemonService : Service() {
                 }
             }
             PacketType.FILE_ACCEPT, PacketType.FILE_RESUME -> {
-                val handling = fileTransferManager.handleIncomingFileAcceptOrResume(result.contact, result.packet)
-                if (handling.missingChunkFrames.isNotEmpty()) {
+                val handling = fileTransferManager.handleIncomingFileAcceptOrResume(
+                    contact = result.contact,
+                    pkt = result.packet,
+                    materializeFrames = false,
+                )
+                if (handling.missingChunkIndices.isNotEmpty()) {
                     serviceScope.launch {
                         val host = if (handling.preferP2p) {
-                            chunkPipeTransport.connectToPeerIfDiscovered()
+                            chunkPipeTransport.connectToPeerIfDiscovered(deviceNameHint = handling.peerNameHint)
                                 ?: com.mrgram.daemon.p2p.WifiDirectTransport.DEFAULT_GO_IP
                         } else ""
-                        fileTransferManager.sendChunksOverPreferredTransport(
-                            frames = handling.missingChunkFrames,
+                        fileTransferManager.streamMissingChunksOverPreferredTransport(
+                            transferIdHex = handling.transferIdHex,
+                            contact = result.contact,
+                            missingChunkIndices = handling.missingChunkIndices,
                             preferP2p = handling.preferP2p,
                             p2pHost = host,
                             p2pPort = handling.p2pPort,
                             sendBleFallback = { chunkFrame ->
-                                val peer = peerRegistry.snapshotSortedBySignal().firstOrNull()
-                                if (peer != null) {
-                                    gattTransport.sendPacket(peer.bluetoothAddress, chunkFrame.wireBytes, awaitAckWindowMs = 0L)
-                                } else false
+                                val livePeers = peerRegistry.snapshotSortedBySignal()
+                                val directAddr = result.fromPeerAddress.takeIf {
+                                    it.isNotBlank() &&
+                                        it != DirectMessageEngine.CLOUD_PEER_ADDRESS &&
+                                        it != DirectMessageEngine.WIFI_DIRECT_PEER_ADDRESS
+                                }
+                                val targetAddr = when {
+                                    directAddr != null && livePeers.any { it.bluetoothAddress == directAddr } -> directAddr
+                                    else -> {
+                                        val routed = neighborRouteDao.getRoute(chunkFrame.destTagHex)?.nextHopPeerId
+                                        routed?.takeIf { addr -> livePeers.any { it.bluetoothAddress == addr } }
+                                    }
+                                }
+                                if (targetAddr != null) {
+                                    gattTransport.sendPacket(targetAddr, chunkFrame.wireBytes, awaitAckWindowMs = 0L)
+                                } else {
+                                    false
+                                }
                             },
                         )
                     }
@@ -1005,17 +1027,26 @@ class MeshDaemonService : Service() {
     private fun schedulePendingFileResumeOnPeer() {
         serviceScope.launch {
             if (!loopsActive || !isBluetoothEnabled()) return@launch
+            val nowMs = System.currentTimeMillis()
+            lastFileResumeAttemptMs.entries.removeIf { (_, ts) -> (nowMs - ts) > 3_600_000L }
+
             val pending = fileTransferDao.getPendingResumable()
-            for (ft in pending.take(4)) {
+            var enqueuedCount = 0
+            for (ft in pending) {
+                if (enqueuedCount >= 4) break
+                val lastAt = lastFileResumeAttemptMs[ft.transferId] ?: 0L
+                if ((nowMs - lastAt) < FILE_RESUME_COOLDOWN_MS) continue
                 val frame = fileTransferManager.buildResumeFrame(ft.transferId) ?: continue
+                lastFileResumeAttemptMs[ft.transferId] = nowMs
                 outboundRouterLoop.enqueue(
                     OutboundRouterLoop.fromPacket(
                         CborCodec.decodePacket(frame.wireBytes),
                         frame.wireBytes,
                     )
                 )
+                enqueuedCount++
             }
-            if (pending.isNotEmpty()) requestFlush()
+            if (enqueuedCount > 0) requestFlush()
         }
     }
 
@@ -1347,5 +1378,6 @@ class MeshDaemonService : Service() {
         private const val DTN_TIE_BREAK_DELAY_MS = 1_500L
         private const val DTN_SYNC_FIRST_NOTIFY_MS = 3_000L
         private const val DTN_SYNC_IDLE_NOTIFY_MS = 1_200L
+        private const val FILE_RESUME_COOLDOWN_MS = 15_000L
     }
 }

@@ -147,6 +147,9 @@ class Step7ViewModelsTest {
         val fileMsg = msgs.first { it.mediaType == MediaKind.FILE.name }
         assertTrue(msgs.any { it.mediaType == MediaKind.LOCATION.name })
         assertTrue(msgs.any { it.mediaType == MediaKind.VOICE.name })
+        kotlinx.coroutines.withTimeout(3_000L) {
+            while (enqueued.size < 3) kotlinx.coroutines.delay(10L)
+        }
         assertEquals(3, enqueued.size)
 
         val transferMap = s8.fileTransfersByMsgId.first { it.containsKey(fileMsg.msgId) }

@@ -144,11 +144,13 @@ data class FileAcceptPayload(
     val wifiDirectSupported: Boolean,
     val p2pPin: String = "",
     val completed: Boolean = false,
+    val p2pPort: Int = 0,
 ) {
     init {
         require(transferId.size == 16) { "transferId must be 16 bytes" }
         require(haveBitmap.size <= (FileOfferPayload.MAX_CHUNKS + 7) / 8) { "haveBitmap length out of bounds" }
         require(p2pPin.length <= 32) { "p2pPin exceeds 32 chars" }
+        require(p2pPort in 0..65535) { "p2pPort out of bounds: $p2pPort" }
     }
 }
 

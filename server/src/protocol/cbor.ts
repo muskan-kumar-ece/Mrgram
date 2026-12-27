@@ -94,6 +94,7 @@ export interface FileAcceptPayload {
   wifi_direct_supported: boolean;
   p2p_pin: string; // <= 32 chars
   completed: boolean;
+  p2p_port?: number;
 }
 
 export interface FileChunkPayload {
@@ -448,6 +449,9 @@ export function encodeFileAccept(p: FileAcceptPayload): Uint8Array {
     [3, p.p2p_pin],
     [4, p.completed],
   ]);
+  if (typeof p.p2p_port === 'number' && p.p2p_port > 0) {
+    m.set(5, p.p2p_port);
+  }
   return encode(m, CANONICAL_OPTIONS);
 }
 
@@ -461,6 +465,13 @@ export function decodeFileAccept(bytes: Uint8Array): FileAcceptPayload {
     p2p_pin: m.get(3) as string,
     completed: m.get(4) as boolean,
   };
+  if (m.has(5)) {
+    const port = m.get(5);
+    if (typeof port !== 'number' || !Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error('p2p_port out of bounds');
+    }
+    p.p2p_port = port;
+  }
   if (!(p.transfer_id instanceof Uint8Array) || p.transfer_id.length !== 16) {
     throw new Error('transfer_id must be 16 bytes');
   }

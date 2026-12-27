@@ -197,7 +197,29 @@ class ChatRepository @Inject constructor(
         val idHex = HexUtils.toHex(java.security.SecureRandom().let { r -> ByteArray(16).also { r.nextBytes(it) } })
         val file = proc.copySourceIntoPrivateMedia(idHex, fileName, rawBytes)
         val thumb = if (mimeType.startsWith("image/", ignoreCase = true)) {
-            proc.createWebpThumbnail(rawBytes)
+            proc.createWebpThumbnailFromFile(file)
+        } else ByteArray(0)
+        val offerFrame = ftMgr.initiateOutgoingTransfer(contactId, fileName, mimeType, file, thumb, nowSec = nowSec)
+        daemonController.enqueueRoutedFrame(offerFrame)
+        return offerFrame.msgId
+    }
+
+    suspend fun sendAttachmentStream(
+        contactId: String,
+        fileName: String,
+        mimeType: String,
+        openStream: () -> java.io.InputStream?,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): String {
+        val proc = mediaProcessor ?: error("MediaProcessor unavailable")
+        val ftMgr = fileTransferManager ?: error("FileTransferManager unavailable")
+        val idHex = HexUtils.toHex(java.security.SecureRandom().let { r -> ByteArray(16).also { r.nextBytes(it) } })
+        val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val stream = openStream() ?: error("Unable to read selected file")
+            stream.use { ins -> proc.copyStreamIntoPrivateMedia(idHex, fileName, ins) }
+        }
+        val thumb = if (mimeType.startsWith("image/", ignoreCase = true)) {
+            proc.createWebpThumbnailFromFile(file)
         } else ByteArray(0)
         val offerFrame = ftMgr.initiateOutgoingTransfer(contactId, fileName, mimeType, file, thumb, nowSec = nowSec)
         daemonController.enqueueRoutedFrame(offerFrame)

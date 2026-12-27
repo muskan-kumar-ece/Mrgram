@@ -126,6 +126,10 @@ data class FileTransferEntity(
     @ColumnInfo(name = "total_chunks") val totalChunks: Int,
     @ColumnInfo(name = "received_bitmap") val receivedBitmap: String,
     val state: String = "PENDING",
+    val role: String = "RECEIVER",
+    @ColumnInfo(name = "p2p_port") val p2pPort: Int = 0,
+    @ColumnInfo(name = "p2p_pin") val p2pPin: String = "",
+    @ColumnInfo(name = "updated_at") val updatedAt: Long = 0L,
 )
 
 @Entity(tableName = "local_channels")

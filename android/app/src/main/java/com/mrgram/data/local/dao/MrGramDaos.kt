@@ -187,14 +187,26 @@ interface FileTransferDao {
     @Query("SELECT * FROM file_transfers")
     fun observeAll(): Flow<List<FileTransferEntity>>
 
-    @Query("SELECT * FROM file_transfers WHERE state IN ('OFFERED', 'PENDING', 'TRANSFERRING', 'PAUSED')")
+    @Query("SELECT * FROM file_transfers WHERE role = 'RECEIVER' AND state IN ('OFFERED', 'PENDING', 'TRANSFERRING', 'PAUSED')")
     suspend fun getPendingResumable(): List<FileTransferEntity>
+
+    @Query("SELECT * FROM file_transfers WHERE state IN ('COMPLETED', 'FAILED_HASH') ORDER BY updated_at ASC")
+    suspend fun getEvictableTransfers(): List<FileTransferEntity>
+
+    @Query("SELECT file_path FROM file_transfers WHERE state IN ('OFFERED', 'PENDING', 'TRANSFERRING', 'PAUSED') AND file_path != ''")
+    suspend fun getActiveFilePaths(): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(transfer: FileTransferEntity)
 
     @Query("UPDATE file_transfers SET received_bitmap = :receivedBitmap, state = :state WHERE transfer_id = :transferId")
     suspend fun updateProgress(transferId: String, receivedBitmap: String, state: String)
+
+    @Query("UPDATE file_transfers SET p2p_port = :p2pPort, p2p_pin = :p2pPin, updated_at = :updatedAt WHERE transfer_id = :transferId")
+    suspend fun updateP2pHints(transferId: String, p2pPort: Int, p2pPin: String, updatedAt: Long)
+
+    @Query("UPDATE file_transfers SET file_path = '' WHERE transfer_id = :transferId")
+    suspend fun clearFilePath(transferId: String)
 
     @Query("UPDATE file_transfers SET file_path = :filePath, received_bitmap = :receivedBitmap, state = :state WHERE transfer_id = :transferId")
     suspend fun completeTransfer(transferId: String, filePath: String, receivedBitmap: String, state: String)
