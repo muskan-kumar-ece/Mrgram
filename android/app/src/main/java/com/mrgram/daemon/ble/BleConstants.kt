@@ -39,7 +39,7 @@ object BleConstants {
     const val FRAME_REASSEMBLY_TIMEOUT_MS = 10_000L
     const val GATT_OP_TIMEOUT_MS = 8_000L
     const val NODE_ID_ROTATE_INTERVAL_MS = 3_600_000L
-    const val SEEN_RETENTION_SEC = 24L * 3600L
+    const val SEEN_RETENTION_SEC = 72L * 3600L
 
     const val NOTIFICATION_CHANNEL_ID = "mrgram_mesh"
     const val NOTIFICATION_ID = 1001

@@ -1038,4 +1038,110 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
     expect(await mailboxStore.count()).toBe(1);
     dispatcher.close();
   });
+
+  it('Step 6 Scenario 4: rejects BLOOM_REQ/RES on WS, deduplicates multi-mule DTN uploads & FCM wakeups, and drains 6h-old DTN via 48h recovery tags', async () => {
+    server = await createRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      mailboxTtlSec: 72 * 3600,
+      originBridgeTtlSec: 900,
+    });
+    const addr = await server.start();
+    const wsUrl = addr.replace(/^http/, 'ws') + '/ws';
+
+    const senderA = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('000102030405060708090a0b0c0d0e0f')));
+    const targetD = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('101112131415161718191a1b1c1d1e1f')));
+    const mule1 = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('202122232425262728292a2b2c2d2e2f')));
+    const mule2 = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(hexToBytes('303132333435363738393a3b3c3d3e3f')));
+
+    const sharedAD = deriveSharedRendezvousSecret(senderA.x25519Priv, targetD.x25519Pub, senderA.uid, targetD.uid);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const created6hAgo = nowSec - 6 * 3600;
+    const destTagAtCreated = deriveDestTag(sharedAD, created6hAgo);
+
+    // 1) Pre-register Target D's FCM token before blackout, then go offline
+    const preD = await authenticateClient(wsUrl, targetD, { fcmToken: 'fcm-dtn-target' });
+    preD.ws.send(JSON.stringify({ type: 'SUBSCRIBE_TAGS', destTags: [bytesToHex(destTagAtCreated)] }));
+    expect((await preD.nextMsg()).type).toBe('SUBSCRIBED');
+    await preD.close();
+
+    // 2) Mule 1 authenticates and cannot upload BLE-local BLOOM_REQ/BLOOM_RES frames
+    const connM1 = await authenticateClient(wsUrl, mule1);
+    const bloomPkt = encodeMrGramPacket({
+      v: 1,
+      type: PacketType.BLOOM_REQ,
+      packet_id: randomBytes(16),
+      msg_id: randomBytes(16),
+      priority: 1,
+      hop_count: 0,
+      hop_limit: 0,
+      created_at: nowSec,
+      expires_at: nowSec + 120,
+      copies_left: 0,
+      dest_tag: new Uint8Array(12),
+      route_hint: RouteHint.DTN,
+      pow_nonce: 0,
+      payload_ciphertext: utf8ToBytes('bloom'),
+    });
+    connM1.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: Buffer.from(bloomPkt).toString('base64url') }));
+    const bloomErr = await connM1.nextMsg();
+    expect(bloomErr.type).toBe('ERROR');
+    expect(String(bloomErr.error)).toContain('BLE-local');
+
+    // 3) Sender A sealed an offline DTN bundle 6 hours ago (TTL 48h, copies_left=2 when M1 received it)
+    const dtnMsgId = randomBytes(16);
+    const aad = encodePacketAad({ v: 1, type: PacketType.MSG, msg_id: dtnMsgId, dest_tag: destTagAtCreated, created_at: created6hAgo });
+    const sealed = sealXChaCha20(sharedAD, randomBytes(24), utf8ToBytes('Tunnel blackout 6h ago'), aad);
+    const dtnWire = encodeMrGramPacket({
+      v: 1,
+      type: PacketType.MSG,
+      packet_id: randomBytes(16),
+      msg_id: dtnMsgId,
+      priority: 2,
+      hop_count: 0,
+      hop_limit: 7,
+      created_at: created6hAgo,
+      expires_at: created6hAgo + 48 * 3600,
+      copies_left: 2,
+      dest_tag: destTagAtCreated,
+      route_hint: RouteHint.DTN,
+      pow_nonce: 0,
+      payload_ciphertext: sealed,
+    });
+    const dtnB64 = Buffer.from(dtnWire).toString('base64url');
+
+    // Both Mule 1 and Mule 2 upload the exact same opaque DTN msg_id -> Mailbox count stays 1, FCM fires ONLY ONCE
+    connM1.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: dtnB64 }));
+    const ackM1 = await connM1.nextMsg();
+    expect(ackM1.type).toBe('UPLOAD_ACK');
+    expect(ackM1.stage).toBe('AT_SERVER');
+
+    const connM2 = await authenticateClient(wsUrl, mule2);
+    connM2.ws.send(JSON.stringify({ type: 'PACKET_UP', packetB64: dtnB64 }));
+    const ackM2 = await connM2.nextMsg();
+    expect(ackM2.type).toBe('UPLOAD_ACK');
+    expect(await server.mailboxStore.count()).toBe(1);
+    const fcmForD = server.pushNotifier.recentEvents().filter((e) => e.destTagHex === bytesToHex(destTagAtCreated));
+    expect(fcmForD.length).toBe(1);
+
+    // 4) Target D reconnects later using 48h recovery tag window (-6h tag included) -> drains & decrypts cleanly!
+    const connD = await authenticateClient(wsUrl, targetD);
+    connD.ws.send(JSON.stringify({ type: 'SUBSCRIBE_TAGS', destTags: [bytesToHex(destTagAtCreated)] }));
+    const down = await connD.nextMsg();
+    expect(down.type).toBe('PACKET_DOWN');
+    expect(down.reason).toBe('MAILBOX_DRAIN');
+    expect(down.msgId).toBe(bytesToHex(dtnMsgId));
+    const subAck = await connD.nextMsg();
+    expect(subAck.drainedCount).toBe(1);
+    expect(await server.mailboxStore.count()).toBe(0);
+
+    const decodedDown = Buffer.from(String(down.packetB64), 'base64url');
+    const plain = openXChaCha20(sharedAD, sealed, aad);
+    expect(decodedDown.length).toBe(dtnWire.length);
+    expect(Buffer.from(plain).toString('utf8')).toBe('Tunnel blackout 6h ago');
+
+    await connM1.close();
+    await connM2.close();
+    await connD.close();
+  });
 });

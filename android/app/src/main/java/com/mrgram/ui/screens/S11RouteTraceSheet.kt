@@ -85,7 +85,15 @@ class S11ViewModel @Inject constructor(
     private val chatRepository: ChatRepository,
     fileTransferDao: FileTransferDao,
     identityRepository: IdentityRepository,
+    meshRepository: com.mrgram.data.repo.MeshRepository?,
 ) : ViewModel() {
+    constructor(
+        savedStateHandle: SavedStateHandle,
+        chatRepository: ChatRepository,
+        fileTransferDao: FileTransferDao,
+        identityRepository: IdentityRepository,
+    ) : this(savedStateHandle, chatRepository, fileTransferDao, identityRepository, null)
+
     val msgId: String = checkNotNull(savedStateHandle["msgId"])
 
     private val observedMessage = chatRepository.observeMessage(msgId)
@@ -98,6 +106,9 @@ class S11ViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val fileTransfer: StateFlow<FileTransferEntity?> = fileTransferDao.observeByMsgId(msgId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val dtnCopiesLeft: StateFlow<Int?> = (meshRepository?.observeDtnCopiesLeft(msgId) ?: kotlinx.coroutines.flow.flowOf(null))
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val myUidFlow = identityRepository.observeIdentity().map { it?.uid }
@@ -167,6 +178,7 @@ fun S11RouteTraceSheet(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val transfer by viewModel.fileTransfer.collectAsState()
+    val dtnCopiesLeft by viewModel.dtnCopiesLeft.collectAsState()
     val isOutbound by viewModel.isOutbound.collectAsState()
     val timeline by viewModel.timeline.collectAsState()
     val canRetry by viewModel.canRetry.collectAsState()
@@ -249,8 +261,13 @@ fun S11RouteTraceSheet(
                                 color = ext.muted,
                             )
                             Surface(color = ext.primarySoft, shape = RoundedCornerShape(999.dp)) {
+                                val copiesLabel = when {
+                                    currentMsg.isChannel -> "copies_left: flood"
+                                    dtnCopiesLeft != null -> "DTN copies_left: $dtnCopiesLeft"
+                                    else -> "DTN budget: 3"
+                                }
                                 Text(
-                                    text = if (currentMsg.isChannel) "copies_left: flood" else "DTN budget: 3",
+                                    text = copiesLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),

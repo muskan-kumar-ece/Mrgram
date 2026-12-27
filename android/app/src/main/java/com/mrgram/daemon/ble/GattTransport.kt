@@ -230,23 +230,40 @@ class GattTransport @Inject constructor(
      * Attempts to send a framed packet to a remote BLE peripheral over GATT Client.
      * Subscribes to TX_CHAR_UUID notifications first so ACKs can return on the same session.
      */
-    @SuppressLint("MissingPermission")
     suspend fun sendPacket(
         deviceAddress: String,
         payload: ByteArray,
         awaitAckWindowMs: Long = ACK_NOTIFY_WAIT_MS,
-    ): Boolean = sendMutex.withLock {
-        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return false
-        val adapter = manager.adapter ?: return false
-        if (!adapter.isEnabled) return false
+    ): Boolean = sendBatch(
+        deviceAddress = deviceAddress,
+        payloads = listOf(payload),
+        awaitFirstNotifyMs = awaitAckWindowMs,
+        awaitIdleAfterNotifyMs = 0L,
+    ) == 1
 
-        val device = runCatching { adapter.getRemoteDevice(deviceAddress) }.getOrNull() ?: return false
+    /**
+     * Reuses a single BLE GATT Client session + MTU negotiation across multiple frames (e.g. DTN Bloom sync),
+     * optionally collecting a stream of incoming TX_CHAR_UUID notifications until idle.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun sendBatch(
+        deviceAddress: String,
+        payloads: List<ByteArray>,
+        awaitFirstNotifyMs: Long = 0L,
+        awaitIdleAfterNotifyMs: Long = 0L,
+    ): Int = sendMutex.withLock {
+        if (payloads.isEmpty()) return 0
+        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return 0
+        val adapter = manager.adapter ?: return 0
+        if (!adapter.isEnabled) return 0
+
+        val device = runCatching { adapter.getRemoteDevice(deviceAddress) }.getOrNull() ?: return 0
 
         val connected = CompletableDeferred<Boolean>()
         val mtuReady = CompletableDeferred<Int>()
         val servicesReady = CompletableDeferred<Boolean>()
         val descriptorReady = CompletableDeferred<Boolean>()
-        val ackArrived = CompletableDeferred<Unit>()
+        val notifySignal = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         val pendingWrite = AtomicReference<CompletableDeferred<Boolean>?>(null)
         var negotiatedMtu = BleConstants.DEFAULT_ATT_MTU
 
@@ -265,6 +282,7 @@ class GattTransport @Inject constructor(
                         servicesReady.complete(false)
                         descriptorReady.complete(false)
                         pendingWrite.getAndSet(null)?.complete(false)
+                        notifySignal.close()
                     }
                 }
             }
@@ -306,7 +324,7 @@ class GattTransport @Inject constructor(
                     val complete = clientReassembler.onChunk(deviceAddress, value)
                     if (complete != null) {
                         _incomingFrames.tryEmit(IncomingGattFrame(deviceAddress, complete))
-                        ackArrived.complete(Unit)
+                        notifySignal.trySend(Unit)
                     }
                 }
             }
@@ -319,22 +337,23 @@ class GattTransport @Inject constructor(
                 val complete = clientReassembler.onChunk(deviceAddress, value)
                 if (complete != null) {
                     _incomingFrames.tryEmit(IncomingGattFrame(deviceAddress, complete))
-                    ackArrived.complete(Unit)
+                    notifySignal.trySend(Unit)
                 }
             }
         }
 
         var gatt: BluetoothGatt? = null
+        var sentCount = 0
         return try {
             gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
             } else {
                 device.connectGatt(context, false, callback)
             }
-            if (gatt == null) return false
+            if (gatt == null) return 0
 
             val isConnected = withTimeoutOrNull(BleConstants.GATT_OP_TIMEOUT_MS) { connected.await() } ?: false
-            if (!isConnected) return false
+            if (!isConnected) return 0
 
             val mtuRequested = runCatching { gatt.requestMtu(BleConstants.TARGET_ATT_MTU) }.getOrDefault(false)
             val mtu = if (mtuRequested) {
@@ -343,14 +362,13 @@ class GattTransport @Inject constructor(
                 BleConstants.DEFAULT_ATT_MTU
             }
 
-            if (!gatt.discoverServices()) return false
+            if (!gatt.discoverServices()) return 0
             val discovered = withTimeoutOrNull(BleConstants.GATT_OP_TIMEOUT_MS) { servicesReady.await() } ?: false
-            if (!discovered) return false
+            if (!discovered) return 0
 
-            val service = gatt.getService(BleConstants.MRGRAM_SERVICE_UUID) ?: return false
-            val rxChar = service.getCharacteristic(BleConstants.RX_CHAR_UUID) ?: return false
+            val service = gatt.getService(BleConstants.MRGRAM_SERVICE_UUID) ?: return 0
+            val rxChar = service.getCharacteristic(BleConstants.RX_CHAR_UUID) ?: return 0
 
-            // Best-effort subscribe to TX notifications so remote peer can return ACK immediately
             val txChar = service.getCharacteristic(BleConstants.TX_CHAR_UUID)
             val cccd = txChar?.getDescriptor(BleConstants.CCCD_UUID)
             val subscribed = if (txChar != null && cccd != null) {
@@ -364,26 +382,38 @@ class GattTransport @Inject constructor(
                 false
             }
 
-            val allSent = ChunkedGattSender.sendAll(payload, mtu) { chunk ->
-                val writeDone = CompletableDeferred<Boolean>()
-                pendingWrite.set(writeDone)
-                val initiated = writeCharacteristicCompat(gatt, rxChar, chunk)
-                if (!initiated) {
-                    pendingWrite.compareAndSet(writeDone, null)
-                    return@sendAll false
+            for (payload in payloads) {
+                val ok = ChunkedGattSender.sendAll(payload, mtu) { chunk ->
+                    val writeDone = CompletableDeferred<Boolean>()
+                    pendingWrite.set(writeDone)
+                    val initiated = writeCharacteristicCompat(gatt, rxChar, chunk)
+                    if (!initiated) {
+                        pendingWrite.compareAndSet(writeDone, null)
+                        return@sendAll false
+                    }
+                    withTimeoutOrNull(BleConstants.GATT_OP_TIMEOUT_MS) { writeDone.await() } ?: false
                 }
-                withTimeoutOrNull(BleConstants.GATT_OP_TIMEOUT_MS) { writeDone.await() } ?: false
+                if (!ok) break
+                sentCount++
             }
 
-            if (allSent && subscribed && awaitAckWindowMs > 0L) {
-                withTimeoutOrNull(awaitAckWindowMs) { ackArrived.await() }
+            if (sentCount > 0 && subscribed && awaitFirstNotifyMs > 0L) {
+                val firstGot = withTimeoutOrNull(awaitFirstNotifyMs) { notifySignal.receiveCatching().isSuccess } ?: false
+                if (firstGot && awaitIdleAfterNotifyMs > 0L) {
+                    var remainingFrames = MAX_BATCH_NOTIFY_FRAMES
+                    while (remainingFrames-- > 0) {
+                        val nextGot = withTimeoutOrNull(awaitIdleAfterNotifyMs) { notifySignal.receiveCatching().isSuccess } ?: false
+                        if (!nextGot) break
+                    }
+                }
             }
-            allSent
+            sentCount
         } catch (e: Exception) {
-            Log.w(TAG, "GATT send failed to $deviceAddress", e)
-            false
+            Log.w(TAG, "GATT sendBatch failed to $deviceAddress", e)
+            sentCount
         } finally {
             pendingWrite.getAndSet(null)?.complete(false)
+            notifySignal.close()
             clientReassembler.clearPeer(deviceAddress)
             runCatching {
                 gatt?.disconnect()
@@ -440,5 +470,6 @@ class GattTransport @Inject constructor(
     companion object {
         private const val TAG = "GattTransport"
         private const val ACK_NOTIFY_WAIT_MS = 1_200L
+        private const val MAX_BATCH_NOTIFY_FRAMES = 24
     }
 }

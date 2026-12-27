@@ -146,6 +146,30 @@ object CborCodec {
         )
     }
 
+    fun encodeBloomSync(p: BloomSyncPayload): ByteArray = encodeMap(
+        linkedMapOf(
+            0 to p.bloomBits,
+            1 to p.maxBundles.toLong(),
+            2 to p.freeBytes,
+            3 to p.minPriority.toLong(),
+            4 to p.syncSeq,
+            5 to p.senderNodeId,
+        )
+    )
+
+    fun decodeBloomSync(bytes: ByteArray): BloomSyncPayload {
+        require(bytes.size <= 1024) { "BLOOM_SYNC payload too large" }
+        val m = decodeMap(bytes)
+        return BloomSyncPayload(
+            bloomBits = m.requireBytes(0),
+            maxBundles = m.requireLong(1).toInt(),
+            freeBytes = m.requireLong(2),
+            minPriority = m.requireLong(3).toInt(),
+            syncSeq = m.requireLong(4),
+            senderNodeId = m.requireBytes(5),
+        )
+    }
+
     fun encodeQrContactUnsigned(
         v: Int,
         uid: ByteArray,

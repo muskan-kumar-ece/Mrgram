@@ -66,6 +66,15 @@ export interface ReachFailedPayload {
   reason: string;
 }
 
+export interface BloomSyncPayload {
+  bloom_bits: Uint8Array; // 256B
+  max_bundles: number; // 1..64
+  free_bytes: number;
+  min_priority: number; // 0..4
+  sync_seq: number;
+  sender_node_id: Uint8Array; // 0 or 6B
+}
+
 export interface QrContactPayload {
   v: number;
   uid: Uint8Array; // 16B
@@ -253,6 +262,53 @@ export function decodeReachFailed(bytes: Uint8Array): ReachFailedPayload {
   }
   if (typeof payload.reason !== 'string') {
     throw new Error('reason must be a string');
+  }
+  return payload;
+}
+
+export function encodeBloomSync(p: BloomSyncPayload): Uint8Array {
+  const m = new Map<number, unknown>([
+    [0, p.bloom_bits],
+    [1, p.max_bundles],
+    [2, p.free_bytes],
+    [3, p.min_priority],
+    [4, p.sync_seq],
+    [5, p.sender_node_id],
+  ]);
+  return encode(m, CANONICAL_OPTIONS);
+}
+
+export function decodeBloomSync(bytes: Uint8Array): BloomSyncPayload {
+  const m = decode(bytes, CANONICAL_OPTIONS) as Map<number, unknown>;
+  if (!(m instanceof Map)) throw new Error('Expected CBOR map for BLOOM_SYNC');
+  const payload: BloomSyncPayload = {
+    bloom_bits: m.get(0) as Uint8Array,
+    max_bundles: m.get(1) as number,
+    free_bytes: m.get(2) as number,
+    min_priority: m.get(3) as number,
+    sync_seq: m.get(4) as number,
+    sender_node_id: m.get(5) as Uint8Array,
+  };
+  if (!(payload.bloom_bits instanceof Uint8Array) || payload.bloom_bits.length !== 256) {
+    throw new Error('bloom_bits must be 256 bytes');
+  }
+  if (!Number.isInteger(payload.max_bundles) || payload.max_bundles < 1 || payload.max_bundles > 64) {
+    throw new Error('max_bundles must be in 1..64');
+  }
+  if (!Number.isInteger(payload.free_bytes) || payload.free_bytes < 0) {
+    throw new Error('free_bytes must be non-negative integer');
+  }
+  if (!Number.isInteger(payload.min_priority) || payload.min_priority < 0 || payload.min_priority > 4) {
+    throw new Error('min_priority must be in 0..4');
+  }
+  if (!Number.isInteger(payload.sync_seq) || payload.sync_seq < 0) {
+    throw new Error('sync_seq must be non-negative integer');
+  }
+  if (
+    !(payload.sender_node_id instanceof Uint8Array) ||
+    (payload.sender_node_id.length !== 0 && payload.sender_node_id.length !== 6)
+  ) {
+    throw new Error('sender_node_id must be 0 or 6 bytes');
   }
   return payload;
 }

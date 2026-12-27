@@ -104,6 +104,9 @@ export class MessageDispatcher {
     if (pkt.type === PacketType.GW_BEACON) {
       return { ok: false, error: 'GW_BEACON is BLE-local and cannot be uploaded' };
     }
+    if (pkt.type === PacketType.BLOOM_REQ || pkt.type === PacketType.BLOOM_RES) {
+      return { ok: false, error: 'BLOOM_REQ/BLOOM_RES are BLE-local DTN sync frames and cannot be uploaded' };
+    }
     if (pkt.payload_ciphertext.length > 32 * 1024) {
       return { ok: false, error: 'Payload exceeds 32 KB limit' };
     }
@@ -543,7 +546,7 @@ export class MessageDispatcher {
     nowSec: number,
   ): Promise<void> {
     const cappedExpiresAt = Math.min(expiresAt, nowSec + this.maxMailboxTtlSec);
-    await this.mailboxStore.enqueue({
+    const inserted = await this.mailboxStore.enqueue({
       msgId: msgIdHex,
       destTag: destTagHex,
       serverRoutingToken: targetToken,
@@ -551,7 +554,9 @@ export class MessageDispatcher {
       expiresAt: cappedExpiresAt,
       createdAt,
     });
-    await this.pushNotifier.notifyMailboxPending(targetToken, destTagHex);
+    if (inserted) {
+      await this.pushNotifier.notifyMailboxPending(targetToken, destTagHex);
+    }
   }
 
   private cancelPendingBridgeDelivery(msgIdHex: string): void {

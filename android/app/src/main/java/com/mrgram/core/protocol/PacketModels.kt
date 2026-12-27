@@ -84,6 +84,26 @@ data class ReachFailedPayload(
     }
 }
 
+data class BloomSyncPayload(
+    val bloomBits: ByteArray, // 256 bytes
+    val maxBundles: Int, // 1..64
+    val freeBytes: Long,
+    val minPriority: Int, // 0..4
+    val syncSeq: Long,
+    val senderNodeId: ByteArray = ByteArray(0), // 0 or 6 bytes (ephemeral BLE node ID)
+) {
+    init {
+        require(bloomBits.size == 256) { "bloomBits must be 256 bytes, got ${bloomBits.size}" }
+        require(maxBundles in 1..64) { "maxBundles must be in 1..64, got $maxBundles" }
+        require(freeBytes >= 0L) { "freeBytes must be non-negative" }
+        require(minPriority in 0..4) { "minPriority must be in 0..4, got $minPriority" }
+        require(syncSeq >= 0L) { "syncSeq must be non-negative" }
+        require(senderNodeId.isEmpty() || senderNodeId.size == 6) {
+            "senderNodeId must be 0 or 6 bytes, got ${senderNodeId.size}"
+        }
+    }
+}
+
 data class QrContactPayload(
     val v: Int = MrGramPacket.PROTOCOL_VERSION,
     val uid: ByteArray, // 16 bytes

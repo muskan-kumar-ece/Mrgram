@@ -162,4 +162,35 @@ export function verifyEd25519(pubKey: Uint8Array, message: Uint8Array, sig: Uint
   }
 }
 
+export const BLOOM_BYTES = 256;
+export const BLOOM_HASHES = 4;
+
+export function buildBloomFilter(ids: Uint8Array[]): Uint8Array {
+  const bits = new Uint8Array(BLOOM_BYTES);
+  const totalBits = BLOOM_BYTES * 8;
+  for (const id of ids) {
+    const digest = blake3(id, { dkLen: 16 });
+    for (let i = 0; i < BLOOM_HASHES; i++) {
+      const u16 = ((digest[i * 2] & 0xff) << 8) | (digest[i * 2 + 1] & 0xff);
+      const bitIdx = u16 % totalBits;
+      bits[bitIdx >>> 3] |= 1 << (bitIdx & 7);
+    }
+  }
+  return bits;
+}
+
+export function bloomMightContain(bits: Uint8Array, id: Uint8Array): boolean {
+  if (bits.length !== BLOOM_BYTES) return false;
+  const totalBits = BLOOM_BYTES * 8;
+  const digest = blake3(id, { dkLen: 16 });
+  for (let i = 0; i < BLOOM_HASHES; i++) {
+    const u16 = ((digest[i * 2] & 0xff) << 8) | (digest[i * 2 + 1] & 0xff);
+    const bitIdx = u16 % totalBits;
+    if ((bits[bitIdx >>> 3] & (1 << (bitIdx & 7))) === 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export { bytesToHex, hexToBytes, utf8ToBytes };

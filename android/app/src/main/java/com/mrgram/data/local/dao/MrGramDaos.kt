@@ -139,8 +139,17 @@ interface DtnOutboxDao {
     @Query("SELECT * FROM dtn_outbox ORDER BY priority ASC, created_at ASC")
     fun observeAll(): Flow<List<DtnOutboxEntity>>
 
+    @Query("SELECT * FROM dtn_outbox ORDER BY priority ASC, created_at ASC")
+    suspend fun getAllSnapshot(): List<DtnOutboxEntity>
+
+    @Query("SELECT * FROM dtn_outbox WHERE packet_id = :packetId LIMIT 1")
+    suspend fun getById(packetId: String): DtnOutboxEntity?
+
     @Query("SELECT COUNT(*) FROM dtn_outbox")
     fun observeCount(): Flow<Int>
+
+    @Query("SELECT COALESCE(SUM(byte_size), 0) FROM dtn_outbox")
+    suspend fun getTotalBytes(): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: DtnOutboxEntity)
@@ -151,7 +160,7 @@ interface DtnOutboxDao {
     @Query("DELETE FROM dtn_outbox WHERE packet_id = :packetId")
     suspend fun delete(packetId: String)
 
-    @Query("DELETE FROM dtn_outbox WHERE expires_at < :nowSec")
+    @Query("DELETE FROM dtn_outbox WHERE expires_at <= :nowSec")
     suspend fun pruneExpired(nowSec: Long)
 
     @Query("DELETE FROM dtn_outbox")

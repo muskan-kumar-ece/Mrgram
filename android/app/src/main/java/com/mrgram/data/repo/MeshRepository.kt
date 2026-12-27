@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -110,6 +111,11 @@ class MeshRepository @Inject constructor(
     fun observeNeighborRoutes(): Flow<List<NeighborRouteEntity>> = neighborRouteDao.observeAll()
     fun observeGateways(): Flow<List<GatewayEntity>> = gatewayDao.observeAll()
     fun observeDtnCount(): Flow<Int> = dtnOutboxDao.observeCount()
+    fun observeDtnSummary(): Flow<com.mrgram.daemon.DtnSummarySnapshot> =
+        dtnOutboxDao.observeAll().map { com.mrgram.daemon.DtnSyncLoop.summarize(it) }
+
+    fun observeDtnCopiesLeft(msgId: String): Flow<Int?> =
+        dtnOutboxDao.observeAll().map { com.mrgram.daemon.DtnSyncLoop.findCopiesLeftForMsgId(it, msgId) }
 
     suspend fun clearDtnCache() {
         dtnOutboxDao.clearAll()

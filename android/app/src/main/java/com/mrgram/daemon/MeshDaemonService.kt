@@ -32,6 +32,7 @@ import com.mrgram.daemon.ble.BleAdvertiserLoop
 import com.mrgram.daemon.ble.BleConstants
 import com.mrgram.daemon.ble.BleScannerLoop
 import com.mrgram.daemon.ble.GattTransport
+import com.mrgram.daemon.ble.NearbyPeer
 import com.mrgram.daemon.ble.OutboundDeliveryTracker
 import com.mrgram.daemon.ble.PeerRegistry
 import com.mrgram.daemon.cloud.CloudDownPacket
@@ -85,6 +86,8 @@ class MeshDaemonService : Service() {
     @Inject lateinit var messageDao: MessageDao
     @Inject lateinit var neighborRouteDao: NeighborRouteDao
     @Inject lateinit var gatewayDao: GatewayDao
+    @Inject lateinit var dtnSyncLoop: DtnSyncLoop
+    @Inject lateinit var connectivityWatcher: ConnectivityWatcher
 
     private val peerRegistry = PeerRegistry()
     private val deliveryTracker = OutboundDeliveryTracker()
@@ -196,6 +199,16 @@ class MeshDaemonService : Service() {
                 }
                 evaluateBridgePolicyNow()
                 if (connected) {
+                    val myUid = identityDao.getIdentity()?.uid
+                    val bat = telemetryProvider.readSnapshot().batteryPct
+                    serviceScope.launch {
+                        connectivityWatcher.flushOnCloudAuthenticated(
+                            myUid = myUid,
+                            batteryPct = bat,
+                            isMeteredCellular = isMeteredCellular,
+                            cloudRelayClient = cloudRelayClient,
+                        )
+                    }
                     requestFlush()
                 } else if (droppedOffline) {
                     emitReachLeaseIfDue()
@@ -223,10 +236,10 @@ class MeshDaemonService : Service() {
             }
         }
 
-        // Keep Cloud Relay subscribed to paired contacts' rotating dest_tags
+        // Keep Cloud Relay subscribed to paired contacts' rotating dest_tags (48h DTN recovery + 48h forward)
         serviceScope.launch {
             contactDao.observeAll().collectLatest { contacts ->
-                val tags = directMessageEngine.collectSubscribedDestTags()
+                val tags = directMessageEngine.collectRecoverySubscribedDestTags()
                 val tokens = contacts.mapNotNull { it.serverRoutingToken }
                 cloudRelayClient.updateSubscriptions(tags)
                 cloudRelayClient.queryPresence(tokens)
@@ -292,15 +305,22 @@ class MeshDaemonService : Service() {
             }
         }
 
-        // Periodic seen_packets / route / gateway / SOS cleanup + hourly tag refresh + outbound retry sweep
+        // Periodic seen_packets / route / gateway / SOS / DTN cleanup + 48h tag refresh + outbound & DTN flush
         serviceScope.launch {
             while (isActive) {
                 delay(OUTBOUND_SWEEP_INTERVAL_MS)
                 directMessageEngine.pruneOldData()
+                dtnSyncLoop.pruneExpired()
                 bridgeRepository.resetDailyQuotaIfNewDay()
                 if (cloudRelayClient.isAuthenticated.value) {
-                    cloudRelayClient.updateSubscriptions(directMessageEngine.collectSubscribedDestTags())
+                    cloudRelayClient.updateSubscriptions(directMessageEngine.collectRecoverySubscribedDestTags())
                     cloudRelayClient.queryPresence(contactDao.getAllSnapshot().mapNotNull { it.serverRoutingToken })
+                    connectivityWatcher.flushOnCloudAuthenticated(
+                        myUid = identityDao.getIdentity()?.uid,
+                        batteryPct = telemetryProvider.readSnapshot().batteryPct,
+                        isMeteredCellular = isMeteredCellular,
+                        cloudRelayClient = cloudRelayClient,
+                    )
                 }
                 requestFlush()
             }
@@ -364,6 +384,9 @@ class MeshDaemonService : Service() {
                 if (result.isNew) {
                     postSosNotification(result.flare.condition, result.flare.senderName, result.flare.minHops)
                 }
+                if (!cameFromCloud && !cloudRelayClient.isAuthenticated.value && result.rawBytes.isNotEmpty()) {
+                    dtnSyncLoop.storeIncomingBundle(result.rawBytes)
+                }
                 result.forward?.let { fwd ->
                     if (!cameFromCloud && cloudRelayClient.isAuthenticated.value) {
                         attemptBridgeUpload(fwd)
@@ -420,8 +443,95 @@ class MeshDaemonService : Service() {
             is IncomingPacketResult.BridgeDeliverFailed -> {
                 emitLocalReachFailed(result.msgId, result.destTagHex, result.reason)
             }
+            is IncomingPacketResult.BloomReqReceived -> {
+                val localNodeBytes = peerRegistry.currentEphemeralNodeId()
+                val response = dtnSyncLoop.handleIncomingBloomReq(
+                    reqPkt = result.packet,
+                    fromPeerAddress = result.fromPeerAddress,
+                    localNodeIdBytes = localNodeBytes,
+                ) ?: return
+                val reqPayload = runCatching { CborCodec.decodeBloomSync(result.packet.payloadCiphertext) }.getOrNull()
+                val peerAddrFromRegistry = reqPayload?.senderNodeId?.takeIf { it.size == 6 }?.let { nodeId ->
+                    val hex = HexUtils.toHex(nodeId)
+                    peerRegistry.snapshotSortedBySignal().firstOrNull { it.ephemeralNodeId == hex }?.bluetoothAddress
+                }
+                val returnAddr = gattReturnAddress ?: result.fromPeerAddress
+                val notifiedRes = gattTransport.sendNotification(returnAddr, response.bloomResBytes)
+                if (!notifiedRes && peerAddrFromRegistry != null) {
+                    gattTransport.sendBatch(
+                        deviceAddress = peerAddrFromRegistry,
+                        payloads = listOf(response.bloomResBytes),
+                    )
+                }
+                if (response.outgoingTransfers.isNotEmpty()) {
+                    var sentViaNotify = 0
+                    if (notifiedRes) {
+                        for (transfer in response.outgoingTransfers) {
+                            if (!gattTransport.sendNotification(returnAddr, transfer.wireBytes)) break
+                            sentViaNotify++
+                            dtnSyncLoop.confirmBundleSent(transfer.packetId, transfer.targetCopiesLeft)
+                        }
+                    }
+                    val remaining = response.outgoingTransfers.drop(sentViaNotify)
+                    val targetAddr = peerAddrFromRegistry ?: returnAddr
+                    if (remaining.isNotEmpty() && targetAddr.isNotBlank()) {
+                        val batchSent = gattTransport.sendBatch(
+                            deviceAddress = targetAddr,
+                            payloads = remaining.map { it.wireBytes },
+                        )
+                        for (i in 0 until batchSent) {
+                            dtnSyncLoop.confirmBundleSent(remaining[i].packetId, remaining[i].targetCopiesLeft)
+                        }
+                    }
+                }
+            }
+            is IncomingPacketResult.BloomResReceived -> {
+                val transfers = dtnSyncLoop.handleIncomingBloomRes(
+                    resPkt = result.packet,
+                    fromPeerAddress = result.fromPeerAddress,
+                )
+                if (transfers.isNotEmpty()) {
+                    val resPayload = runCatching { CborCodec.decodeBloomSync(result.packet.payloadCiphertext) }.getOrNull()
+                    val peerAddrFromRegistry = resPayload?.senderNodeId?.takeIf { it.size == 6 }?.let { nodeId ->
+                        val hex = HexUtils.toHex(nodeId)
+                        peerRegistry.snapshotSortedBySignal().firstOrNull { it.ephemeralNodeId == hex }?.bluetoothAddress
+                    }
+                    val targetAddr = peerAddrFromRegistry ?: result.fromPeerAddress
+                    val batchSent = gattTransport.sendBatch(
+                        deviceAddress = targetAddr,
+                        payloads = transfers.map { it.wireBytes },
+                    )
+                    for (i in 0 until batchSent) {
+                        dtnSyncLoop.confirmBundleSent(transfers[i].packetId, transfers[i].targetCopiesLeft)
+                    }
+                }
+            }
+            is IncomingPacketResult.DtnBundleReceived -> {
+                if (cloudRelayClient.isAuthenticated.value &&
+                    BridgeGatekeeper.canRelayToServer(
+                        pkt = result.packet,
+                        wireByteSize = result.rawBytes.size,
+                        config = latestConfig,
+                        batteryPct = telemetryProvider.readSnapshot().batteryPct,
+                        isMeteredCellular = isMeteredCellular,
+                        cloudConnected = true,
+                    )
+                ) {
+                    val uploaded = cloudRelayClient.uploadPacket(result.rawBytes)
+                    if (uploaded != null) {
+                        bridgeRepository.recordTransitRelayUsage(result.rawBytes.size, isMeteredCellular)
+                        return
+                    }
+                }
+                dtnSyncLoop.storeIncomingBundle(result.rawBytes)
+            }
             is IncomingPacketResult.AckApplied -> {
                 deliveryTracker.markDelivered(result.msgId)
+                val updated = messageDao.getById(result.msgId)
+                val stage = updated?.let { DeliveryStatus.fromNameOrDefault(it.status) }
+                if (stage == DeliveryStatus.AT_SERVER || stage == DeliveryStatus.DELIVERED) {
+                    dtnSyncLoop.markDeliveredOrAtServer(result.msgId)
+                }
             }
             is IncomingPacketResult.Forward -> {
                 val fwd = result.directive
@@ -592,7 +702,7 @@ class MeshDaemonService : Service() {
                 isMeteredCellular = isMeteredCellular,
                 cloudConnected = true,
             )
-            val tags = directMessageEngine.collectSubscribedDestTags()
+            val tags = directMessageEngine.collectRecoverySubscribedDestTags()
             val tokens = contactDao.getAllSnapshot().mapNotNull { it.serverRoutingToken }
             cloudRelayClient.connect(
                 serverUrl = cfg.serverUrl,
@@ -773,8 +883,28 @@ class MeshDaemonService : Service() {
                 }
             }
         }
-        scannerLoop.start(serviceScope, peerRegistry) {
+        scannerLoop.start(serviceScope, peerRegistry) { peer ->
             requestFlush()
+            scheduleDtnSyncWithPeer(peer)
+        }
+    }
+
+    private fun scheduleDtnSyncWithPeer(peer: NearbyPeer) {
+        serviceScope.launch {
+            if (!loopsActive || !isBluetoothEnabled()) return@launch
+            val localNodeBytes = peerRegistry.currentEphemeralNodeId()
+            val localNodeHex = HexUtils.toHex(localNodeBytes)
+            if (localNodeHex > peer.ephemeralNodeId) {
+                delay(DTN_TIE_BREAK_DELAY_MS)
+                if (!loopsActive || !isBluetoothEnabled()) return@launch
+            }
+            val reqBytes = dtnSyncLoop.buildBloomReqIfDue(peer, localNodeBytes) ?: return@launch
+            gattTransport.sendBatch(
+                deviceAddress = peer.bluetoothAddress,
+                payloads = listOf(reqBytes),
+                awaitFirstNotifyMs = DTN_SYNC_FIRST_NOTIFY_MS,
+                awaitIdleAfterNotifyMs = DTN_SYNC_IDLE_NOTIFY_MS,
+            )
         }
     }
 
@@ -793,35 +923,32 @@ class MeshDaemonService : Service() {
         val nowSec = nowMs / 1000L
         val peers = peerRegistry.snapshotSortedBySignal()
         val cloudReady = cloudRelayClient.isAuthenticated.value
-        if (peers.isEmpty() && !cloudReady) return
 
         val deferredRetries = ArrayList<RoutedOutboundItem>()
 
         while (true) {
             val item = outboundRouterLoop.pollNext() ?: break
+            val isChannel = runCatching {
+                val pkt = CborCodec.decodePacket(item.wireBytes)
+                pkt.type == PacketType.MSG && pkt.powNonce > 0L
+            }.getOrDefault(false)
 
             // Priority 1: Direct Cloud Relay upload for own online 1-on-1 MSG / ACK / SOS (never GW_BEACON, BRIDGE_DELIVER, or REACH_FAILED)
-            if (cloudReady && !item.isRelayForward &&
+            if (cloudReady && !item.isRelayForward && !isChannel &&
                 item.packetType != PacketType.GW_BEACON &&
                 item.packetType != PacketType.BRIDGE_DELIVER &&
                 item.packetType != PacketType.REACH_FAILED
             ) {
-                val isChannel = runCatching {
-                    val pkt = CborCodec.decodePacket(item.wireBytes)
-                    pkt.type == PacketType.MSG && pkt.powNonce > 0L
-                }.getOrDefault(false)
-
-                if (!isChannel) {
-                    val uploaded = cloudRelayClient.uploadPacket(item.wireBytes)
-                    if (uploaded != null) {
-                        if (item.packetType == PacketType.MSG) {
-                            directMessageEngine.markAtServer(item.msgId)
-                        }
-                        val hasLocalRoute = item.destTagHex.isNotEmpty() &&
-                            neighborRouteDao.getRoute(item.destTagHex) != null
-                        if (item.packetType != PacketType.SOS_FLARE && (uploaded.deliveredToSocket || !hasLocalRoute)) {
-                            continue // Delivered to live socket or no local BLE route; no BLE needed
-                        }
+                val uploaded = cloudRelayClient.uploadPacket(item.wireBytes)
+                if (uploaded != null) {
+                    if (item.packetType == PacketType.MSG) {
+                        directMessageEngine.markAtServer(item.msgId)
+                        dtnSyncLoop.markDeliveredOrAtServer(item.msgId, nowSec)
+                    }
+                    val hasLocalRoute = item.destTagHex.isNotEmpty() &&
+                        neighborRouteDao.getRoute(item.destTagHex) != null
+                    if (item.packetType != PacketType.SOS_FLARE && (uploaded.deliveredToSocket || !hasLocalRoute)) {
+                        continue // Delivered to live socket or no local BLE route; no BLE needed
                     }
                 }
             }
@@ -834,6 +961,13 @@ class MeshDaemonService : Service() {
                         emitLocalReachFailed(item.msgId, item.destTagHex, "BT_OFFLINE")
                     }
                     continue
+                }
+                if (!cloudReady && !isChannel && !item.isRelayForward &&
+                    (item.packetType == PacketType.MSG || item.packetType == PacketType.SOS_FLARE)
+                ) {
+                    if (dtnSyncLoop.parkLocalBundle(item.wireBytes, nowSec = nowSec) && item.packetType == PacketType.MSG) {
+                        directMessageEngine.recordDtnParkedTrace(item.msgId, nowSec = nowSec)
+                    }
                 }
                 if (item.retriesRemaining > 0 && (item.packetType == PacketType.SOS_FLARE || item.forceFlood)) {
                     deferredRetries.add(item.copy(retriesRemaining = item.retriesRemaining - 1))
@@ -859,6 +993,13 @@ class MeshDaemonService : Service() {
                         emitLocalReachFailed(item.msgId, item.destTagHex, "TARGET_UNREACHABLE")
                     }
                     continue
+                }
+                if (!cloudReady && !isChannel && !item.isRelayForward &&
+                    (item.packetType == PacketType.MSG || item.packetType == PacketType.SOS_FLARE)
+                ) {
+                    if (dtnSyncLoop.parkLocalBundle(item.wireBytes, nowSec = nowSec) && item.packetType == PacketType.MSG) {
+                        directMessageEngine.recordDtnParkedTrace(item.msgId, nowSec = nowSec)
+                    }
                 }
                 if (item.retriesRemaining > 0 && (item.packetType == PacketType.SOS_FLARE || item.forceFlood)) {
                     deferredRetries.add(item.copy(retriesRemaining = item.retriesRemaining - 1))
@@ -888,6 +1029,13 @@ class MeshDaemonService : Service() {
                 }
                 continue
             }
+            if (!anySent && !cloudReady && !isChannel && !item.isRelayForward &&
+                (item.packetType == PacketType.MSG || item.packetType == PacketType.SOS_FLARE)
+            ) {
+                if (dtnSyncLoop.parkLocalBundle(item.wireBytes, nowSec = nowSec) && item.packetType == PacketType.MSG) {
+                    directMessageEngine.recordDtnParkedTrace(item.msgId, nowSec = nowSec)
+                }
+            }
             if (!anySent && item.retriesRemaining > 0 && (item.packetType == PacketType.SOS_FLARE || item.forceFlood)) {
                 deferredRetries.add(item.copy(retriesRemaining = item.retriesRemaining - 1))
             }
@@ -899,7 +1047,6 @@ class MeshDaemonService : Service() {
     private suspend fun flushPendingOutboundRetries() {
         val peers = peerRegistry.snapshotSortedBySignal()
         val cloudReady = cloudRelayClient.isAuthenticated.value
-        if (!cloudReady && (peers.isEmpty() || !isBluetoothEnabled())) return
         val myUid = identityDao.getIdentity()?.uid ?: return
         val pending = messageDao.getPendingOutbound(myUid)
         deliveryTracker.retainOnly(pending.map { it.msgId }.toSet())
@@ -919,20 +1066,31 @@ class MeshDaemonService : Service() {
                 val uploaded = cloudRelayClient.uploadPacket(frame.wireBytes)
                 if (uploaded != null) {
                     directMessageEngine.markAtServer(msg.msgId, nowSec = nowSec)
+                    dtnSyncLoop.markDeliveredOrAtServer(msg.msgId, nowSec)
                     continue
                 }
             }
 
-            if (peers.isEmpty() || !isBluetoothEnabled()) continue
+            if (peers.isEmpty() || !isBluetoothEnabled()) {
+                if (!cloudReady && dtnSyncLoop.parkLocalBundle(frame.wireBytes, nowSec = nowSec)) {
+                    directMessageEngine.recordDtnParkedTrace(msg.msgId, nowSec = nowSec)
+                }
+                continue
+            }
             val retryBackoffMs = if (msg.status == DeliveryStatus.AT_BRIDGE.name) {
                 AT_BRIDGE_RETRY_BACKOFF_MS
             } else {
                 OutboundDeliveryTracker.DEFAULT_RETRY_BACKOFF_MS
             }
             val allowedPeers = deliveryTracker.selectPeersToAttempt(msg.msgId, peers, nowMs, retryBackoffMs)
-            if (allowedPeers.isEmpty()) continue
             val route = frame.destTagHex.takeIf { it.isNotEmpty() }?.let { neighborRouteDao.getRoute(it) }
             val bestGw = gatewayDao.getBestGateway(nowSec)
+            if (!cloudReady && route == null && bestGw == null) {
+                if (dtnSyncLoop.parkLocalBundle(frame.wireBytes, nowSec = nowSec)) {
+                    directMessageEngine.recordDtnParkedTrace(msg.msgId, nowSec = nowSec)
+                }
+            }
+            if (allowedPeers.isEmpty()) continue
             val routedItem = OutboundRouterLoop.fromPacket(CborCodec.decodePacket(frame.wireBytes), frame.wireBytes)
             val decision = outboundRouterLoop.resolveTargets(routedItem, route, allowedPeers, nowSec, bestGw)
             for (peer in decision.targets) {
@@ -1053,5 +1211,8 @@ class MeshDaemonService : Service() {
         const val ACTION_FLUSH_OUTBOUND = "com.mrgram.action.FLUSH_OUTBOUND"
         private const val OUTBOUND_SWEEP_INTERVAL_MS = 15_000L
         private const val AT_BRIDGE_RETRY_BACKOFF_MS = 60_000L
+        private const val DTN_TIE_BREAK_DELAY_MS = 1_500L
+        private const val DTN_SYNC_FIRST_NOTIFY_MS = 2_000L
+        private const val DTN_SYNC_IDLE_NOTIFY_MS = 450L
     }
 }

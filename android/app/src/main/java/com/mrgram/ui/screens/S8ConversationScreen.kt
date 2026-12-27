@@ -100,7 +100,8 @@ class S8ViewModel @Inject constructor(
         _channelHopRadius,
         meshRepository.cloudConnected,
         meshRepository.observeGateways(),
-    ) { peers, hops, cloud, gateways ->
+        meshRepository.observeDtnCount(),
+    ) { peers, hops, cloud, gateways, dtnCount ->
         val nowSec = System.currentTimeMillis() / 1000L
         val bestGw = gateways.firstOrNull { it.expiresAt > nowSec }
         if (isChannelMode) {
@@ -111,10 +112,11 @@ class S8ViewModel @Inject constructor(
                 cloud -> "Online WSS"
                 bestGw != null && peers.isNotEmpty() -> "Via Bridge ${bestGw.gwId} (${bestGw.hopCount}h)"
                 peers.isNotEmpty() -> "BT Mesh (${peers.size} nearby)"
-                else -> "Queued Offline"
+                dtnCount > 0 -> "Blackout DTN · Carrying $dtnCount"
+                else -> "Queued Offline (DTN)"
             }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "Queued Offline")
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "Queued Offline (DTN)")
 
     private val _draft = MutableStateFlow("")
     val draft: StateFlow<String> = _draft.asStateFlow()

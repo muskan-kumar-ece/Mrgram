@@ -202,4 +202,60 @@ class CborCodecVectorsTest {
     fun `rejects padded QR URI`() {
         CborCodec.decodeQrUri("mrgram://v1/oQAA=")
     }
+
+    @Test
+    fun `matches Step 6 BloomFilterCodec and BLOOM_REQ BLOOM_RES CBOR parity vectors`() {
+        val step6Json = loadJson("step6_dtn_vectors.json")
+        val idsArr = step6Json.getJSONArray("bloom_sample_ids_hex")
+        val ids = (0 until idsArr.length()).map { HexUtils.fromHex(idsArr.getString(it)) }
+        val builtBits = BloomFilterCodec.build(ids)
+        assertEquals(step6Json.getString("bloom_bits_hex"), HexUtils.toHex(builtBits))
+        ids.forEach { assertTrue(BloomFilterCodec.mightContain(builtBits, it)) }
+        assertFalse(BloomFilterCodec.mightContain(builtBits, HexUtils.fromHex(step6Json.getString("bloom_absent_id_hex"))))
+
+        listOf("bloom_req_payload", "bloom_res_payload").forEach { key ->
+            val p = step6Json.getJSONObject(key)
+            val obj = BloomSyncPayload(
+                bloomBits = HexUtils.fromHex(p.getString("bloom_bits_hex")),
+                maxBundles = p.getInt("max_bundles"),
+                freeBytes = p.getLong("free_bytes"),
+                minPriority = p.getInt("min_priority"),
+                syncSeq = p.getLong("sync_seq"),
+                senderNodeId = HexUtils.fromHex(p.getString("sender_node_id_hex")),
+            )
+            val encoded = CborCodec.encodeBloomSync(obj)
+            assertEquals("CBOR hex for $key", p.getString("cbor_hex"), HexUtils.toHex(encoded))
+            val decoded = CborCodec.decodeBloomSync(encoded)
+            assertEquals(obj.maxBundles, decoded.maxBundles)
+            assertEquals(obj.freeBytes, decoded.freeBytes)
+            assertEquals(obj.minPriority, decoded.minPriority)
+            assertEquals(obj.syncSeq, decoded.syncSeq)
+            assertEquals(HexUtils.toHex(obj.bloomBits), HexUtils.toHex(decoded.bloomBits))
+        }
+
+        val pkts = step6Json.getJSONArray("packets")
+        for (i in 0 until pkts.length()) {
+            val row = pkts.getJSONObject(i)
+            val name = row.getString("name")
+            val pkt = MrGramPacket(
+                v = row.getInt("v"),
+                type = PacketType.fromCode(row.getInt("type")),
+                packetId = HexUtils.fromHex(row.getString("packet_id_hex")),
+                msgId = HexUtils.fromHex(row.getString("msg_id_hex")),
+                priority = row.getInt("priority"),
+                hopCount = row.getInt("hop_count"),
+                hopLimit = row.getInt("hop_limit"),
+                createdAt = row.getLong("created_at"),
+                expiresAt = row.getLong("expires_at"),
+                copiesLeft = row.getInt("copies_left"),
+                destTag = HexUtils.fromHex(row.getString("dest_tag_hex")),
+                routeHint = RouteHint.fromCode(row.getInt("route_hint")),
+                powNonce = row.getLong("pow_nonce"),
+                payloadCiphertext = HexUtils.fromHex(row.getString("payload_ciphertext_hex")),
+            )
+            val encoded = CborCodec.encodePacket(pkt)
+            assertEquals("Packet CBOR for $name", row.getString("cbor_hex"), HexUtils.toHex(encoded))
+            assertEquals(row.getString("cbor_hex"), HexUtils.toHex(CborCodec.encodePacket(CborCodec.decodePacket(encoded))))
+        }
+    }
 }

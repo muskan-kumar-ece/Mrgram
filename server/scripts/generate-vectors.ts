@@ -2,6 +2,7 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  buildBloomFilter,
   buildDirectoryRegisterPayload,
   buildWsAuthPayload,
   bytesToHex,
@@ -19,6 +20,7 @@ import {
   verifyEd25519,
 } from '../src/protocol/crypto.js';
 import {
+  encodeBloomSync,
   encodeGwBeacon,
   encodeMrGramPacket,
   encodePacketAad,
@@ -487,9 +489,120 @@ writeFileSync(
   JSON.stringify(step5Vectors, null, 2) + '\n',
 );
 
+const sampleBloomIds = [
+  msgId,
+  hexToBytes('f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff'),
+];
+const absentBloomId = hexToBytes('0f0e0d0c0b0a09080706050403020100');
+const bloomBits = buildBloomFilter(sampleBloomIds);
+const bloomReqPayload = {
+  bloom_bits: bloomBits,
+  max_bundles: 16,
+  free_bytes: 8 * 1024 * 1024,
+  min_priority: 4,
+  sync_seq: 42,
+  sender_node_id: hexToBytes('a1b2c3d4e5f6'),
+};
+const bloomReqPayloadBytes = encodeBloomSync(bloomReqPayload);
+const emptyBloomBits = buildBloomFilter([]);
+const bloomResPayload = {
+  bloom_bits: emptyBloomBits,
+  max_bundles: 16,
+  free_bytes: 4 * 1024 * 1024,
+  min_priority: 4,
+  sync_seq: 42,
+  sender_node_id: hexToBytes('112233445566'),
+};
+const bloomResPayloadBytes = encodeBloomSync(bloomResPayload);
+
+const bloomReqPacket = {
+  v: 1,
+  type: PacketType.BLOOM_REQ,
+  packet_id: hexToBytes('6162636465666768696a6b6c6d6e6f70'),
+  msg_id: hexToBytes('7172737475767778797a7b7c7d7e7f80'),
+  priority: 1,
+  hop_count: 0,
+  hop_limit: 0,
+  created_at: createdAt,
+  expires_at: createdAt + 120,
+  copies_left: 0,
+  dest_tag: new Uint8Array(12),
+  route_hint: RouteHint.DTN,
+  pow_nonce: 0,
+  payload_ciphertext: bloomReqPayloadBytes,
+};
+const bloomResPacket = {
+  v: 1,
+  type: PacketType.BLOOM_RES,
+  packet_id: hexToBytes('8182838485868788898a8b8c8d8e8f90'),
+  msg_id: hexToBytes('9192939495969798999a9b9c9d9e9fa0'),
+  priority: 1,
+  hop_count: 0,
+  hop_limit: 0,
+  created_at: createdAt + 1,
+  expires_at: createdAt + 121,
+  copies_left: 0,
+  dest_tag: new Uint8Array(12),
+  route_hint: RouteHint.DTN,
+  pow_nonce: 0,
+  payload_ciphertext: bloomResPayloadBytes,
+};
+
+const step6Vectors = {
+  description: 'MrGram v1 Step 6 DTN Bloom filter and BLOOM_REQ/BLOOM_RES canonical CBOR vectors',
+  bloom_sample_ids_hex: sampleBloomIds.map((b) => bytesToHex(b)),
+  bloom_absent_id_hex: bytesToHex(absentBloomId),
+  bloom_bits_hex: bytesToHex(bloomBits),
+  bloom_req_payload: {
+    bloom_bits_hex: bytesToHex(bloomReqPayload.bloom_bits),
+    max_bundles: bloomReqPayload.max_bundles,
+    free_bytes: bloomReqPayload.free_bytes,
+    min_priority: bloomReqPayload.min_priority,
+    sync_seq: bloomReqPayload.sync_seq,
+    sender_node_id_hex: bytesToHex(bloomReqPayload.sender_node_id),
+    cbor_hex: bytesToHex(bloomReqPayloadBytes),
+  },
+  bloom_res_payload: {
+    bloom_bits_hex: bytesToHex(bloomResPayload.bloom_bits),
+    max_bundles: bloomResPayload.max_bundles,
+    free_bytes: bloomResPayload.free_bytes,
+    min_priority: bloomResPayload.min_priority,
+    sync_seq: bloomResPayload.sync_seq,
+    sender_node_id_hex: bytesToHex(bloomResPayload.sender_node_id),
+    cbor_hex: bytesToHex(bloomResPayloadBytes),
+  },
+  packets: [
+    { name: 'BLOOM_REQ', packet: bloomReqPacket },
+    { name: 'BLOOM_RES', packet: bloomResPacket },
+  ].map(({ name, packet }) => ({
+    name,
+    v: packet.v,
+    type: packet.type,
+    packet_id_hex: bytesToHex(packet.packet_id),
+    msg_id_hex: bytesToHex(packet.msg_id),
+    priority: packet.priority,
+    hop_count: packet.hop_count,
+    hop_limit: packet.hop_limit,
+    created_at: packet.created_at,
+    expires_at: packet.expires_at,
+    copies_left: packet.copies_left,
+    dest_tag_hex: bytesToHex(packet.dest_tag),
+    route_hint: packet.route_hint,
+    pow_nonce: packet.pow_nonce,
+    payload_ciphertext_hex: bytesToHex(packet.payload_ciphertext),
+    cbor_hex: bytesToHex(encodeMrGramPacket(packet)),
+  })),
+};
+
+writeFileSync(
+  resolve(outDir, 'step6_dtn_vectors.json'),
+  JSON.stringify(step6Vectors, null, 2) + '\n',
+);
+
 console.log('Generated shared test-vectors/ successfully:');
 console.log(' - e2ee_vectors.json');
 console.log(' - tag_rotation_vectors.json');
 console.log(' - cbor_packets.json');
 console.log(' - server_auth_vectors.json');
 console.log(' - step5_bridge_vectors.json');
+console.log(' - step6_dtn_vectors.json');

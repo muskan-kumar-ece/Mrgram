@@ -2,6 +2,9 @@ package com.mrgram.ui
 
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.mrgram.core.crypto.MnemonicHelper
@@ -40,6 +43,7 @@ import org.robolectric.RobolectricTestRunner
 class Step5ViewModelsTest {
 
     private val testDispatcher = UnconfinedTestDispatcher()
+    private val vmStore = ViewModelStore()
     private lateinit var db: MrGramDatabase
 
     private class FakeVault : SecretVault {
@@ -62,6 +66,7 @@ class Step5ViewModelsTest {
 
     @After
     fun tearDown() {
+        vmStore.clear()
         db.close()
         Dispatchers.resetMain()
     }
@@ -108,12 +113,15 @@ class Step5ViewModelsTest {
             )
         )
 
-        val vm = S11ViewModel(
-            savedStateHandle = SavedStateHandle(mapOf("msgId" to frame.msgId)),
-            chatRepository = chatRepo,
-            fileTransferDao = db.fileTransferDao(),
-            identityRepository = idRepo,
-        )
+        val vm = ViewModelProvider(vmStore, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = S11ViewModel(
+                savedStateHandle = SavedStateHandle(mapOf("msgId" to frame.msgId)),
+                chatRepository = chatRepo,
+                fileTransferDao = db.fileTransferDao(),
+                identityRepository = idRepo,
+            ) as T
+        })["vm1", S11ViewModel::class.java]
 
         val timeline = vm.timeline.first { it.size == 4 }
         assertEquals(DeliveryStatus.QUEUED, timeline[0].stage)
@@ -149,7 +157,11 @@ class Step5ViewModelsTest {
                 timestamp = 1010L,
             )
         )
-        val inboundVm = S11ViewModel(SavedStateHandle(mapOf("msgId" to "inbound-1")), chatRepo, db.fileTransferDao(), idRepo)
+        val inboundVm = ViewModelProvider(vmStore, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                S11ViewModel(SavedStateHandle(mapOf("msgId" to "inbound-1")), chatRepo, db.fileTransferDao(), idRepo) as T
+        })["vm2", S11ViewModel::class.java]
         inboundVm.retryDelivery()
         assertTrue(inboundVm.retryNotice.first { it != null }!!.contains("Channel"))
         assertEquals(1, retriedFrames.size)
@@ -159,7 +171,11 @@ class Step5ViewModelsTest {
         assertTrue(vm.uiState.first { it is com.mrgram.ui.screens.S11UiState.Ready } is com.mrgram.ui.screens.S11UiState.Ready)
         assertTrue(vm.isOutbound.first { it })
         assertFalse(inboundVm.isOutbound.value)
-        val missingVm = S11ViewModel(SavedStateHandle(mapOf("msgId" to "does-not-exist")), chatRepo, db.fileTransferDao(), idRepo)
+        val missingVm = ViewModelProvider(vmStore, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                S11ViewModel(SavedStateHandle(mapOf("msgId" to "does-not-exist")), chatRepo, db.fileTransferDao(), idRepo) as T
+        })["vm3", S11ViewModel::class.java]
         assertTrue(missingVm.uiState.first { it is com.mrgram.ui.screens.S11UiState.NotFound } is com.mrgram.ui.screens.S11UiState.NotFound)
     }
 }

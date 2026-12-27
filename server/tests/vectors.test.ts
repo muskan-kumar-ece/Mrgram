@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  bloomMightContain,
+  buildBloomFilter,
   buildDirectoryRegisterPayload,
   buildWsAuthPayload,
   bytesToHex,
@@ -16,10 +18,12 @@ import {
   verifyEd25519,
 } from '../src/protocol/crypto.js';
 import {
+  decodeBloomSync,
   decodeGwBeacon,
   decodeMrGramPacket,
   decodeReachFailed,
   decodeReachLease,
+  encodeBloomSync,
   encodeGwBeacon,
   encodeMrGramPacket,
   encodePacketAad,
@@ -37,6 +41,7 @@ const tags = JSON.parse(readFileSync(resolve(vectorsDir, 'tag_rotation_vectors.j
 const cbor = JSON.parse(readFileSync(resolve(vectorsDir, 'cbor_packets.json'), 'utf8'));
 const srvAuth = JSON.parse(readFileSync(resolve(vectorsDir, 'server_auth_vectors.json'), 'utf8'));
 const step5 = JSON.parse(readFileSync(resolve(vectorsDir, 'step5_bridge_vectors.json'), 'utf8'));
+const step6 = JSON.parse(readFileSync(resolve(vectorsDir, 'step6_dtn_vectors.json'), 'utf8'));
 
 describe('MrGram v1 shared test vectors (TypeScript)', () => {
   it('derives deterministic Alice & Bob identities from BIP-39 mnemonics', () => {
@@ -226,6 +231,53 @@ describe('MrGram v1 shared test vectors (TypeScript)', () => {
     expect(rfDecoded.reason).toBe(rf.reason);
 
     for (const item of step5.packets) {
+      const encoded = encodeMrGramPacket({
+        v: item.v,
+        type: item.type,
+        packet_id: hexToBytes(item.packet_id_hex),
+        msg_id: hexToBytes(item.msg_id_hex),
+        priority: item.priority,
+        hop_count: item.hop_count,
+        hop_limit: item.hop_limit,
+        created_at: item.created_at,
+        expires_at: item.expires_at,
+        copies_left: item.copies_left,
+        dest_tag: hexToBytes(item.dest_tag_hex),
+        route_hint: item.route_hint,
+        pow_nonce: item.pow_nonce,
+        payload_ciphertext: hexToBytes(item.payload_ciphertext_hex),
+      });
+      expect(bytesToHex(encoded), item.name).toBe(item.cbor_hex);
+      const decoded = decodeMrGramPacket(encoded);
+      expect(bytesToHex(encodeMrGramPacket(decoded)), item.name).toBe(item.cbor_hex);
+    }
+  });
+
+  it('matches Step 6 BloomFilter and BLOOM_REQ / BLOOM_RES canonical CBOR parity vectors', () => {
+    const ids = step6.bloom_sample_ids_hex.map((h: string) => hexToBytes(h));
+    const bits = buildBloomFilter(ids);
+    expect(bytesToHex(bits)).toBe(step6.bloom_bits_hex);
+    for (const id of ids) {
+      expect(bloomMightContain(bits, id)).toBe(true);
+    }
+    expect(bloomMightContain(bits, hexToBytes(step6.bloom_absent_id_hex))).toBe(false);
+
+    for (const key of ['bloom_req_payload', 'bloom_res_payload'] as const) {
+      const p = step6[key];
+      const payload = {
+        bloom_bits: hexToBytes(p.bloom_bits_hex),
+        max_bundles: p.max_bundles,
+        free_bytes: p.free_bytes,
+        min_priority: p.min_priority,
+        sync_seq: p.sync_seq,
+        sender_node_id: hexToBytes(p.sender_node_id_hex),
+      };
+      const encoded = encodeBloomSync(payload);
+      expect(bytesToHex(encoded)).toBe(p.cbor_hex);
+      expect(decodeBloomSync(encoded)).toEqual(payload);
+    }
+
+    for (const item of step6.packets) {
       const encoded = encodeMrGramPacket({
         v: item.v,
         type: item.type,

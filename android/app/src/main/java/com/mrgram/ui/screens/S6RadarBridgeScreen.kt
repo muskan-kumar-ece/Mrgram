@@ -56,7 +56,7 @@ import kotlin.math.sin
 
 @HiltViewModel
 class S6ViewModel @Inject constructor(
-    meshRepository: MeshRepository,
+    private val meshRepository: MeshRepository,
     private val bridgeRepository: BridgeRepository,
 ) : ViewModel() {
     val nearbyPeers: StateFlow<List<NearbyPeer>> = meshRepository.nearbyPeers
@@ -77,8 +77,15 @@ class S6ViewModel @Inject constructor(
     val dtnCount: StateFlow<Int> = meshRepository.observeDtnCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
+    val dtnSummary: StateFlow<com.mrgram.daemon.DtnSummarySnapshot> = meshRepository.observeDtnSummary()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.mrgram.daemon.DtnSummarySnapshot())
+
     val bridgeConfig: StateFlow<BridgeConfigEntity> = bridgeRepository.observeConfig()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BridgeConfigEntity())
+
+    fun clearDtnCache() {
+        viewModelScope.launch { meshRepository.clearDtnCache() }
+    }
 
     fun setBridgeMode(mode: BridgeMode) {
         viewModelScope.launch { bridgeRepository.updateBridgeSettings(mode = mode) }
@@ -115,6 +122,7 @@ fun S6RadarBridgeScreen(
     val batteryPct by viewModel.batteryPct.collectAsState()
     val gateways by viewModel.gateways.collectAsState()
     val dtnCount by viewModel.dtnCount.collectAsState()
+    val dtnSummary by viewModel.dtnSummary.collectAsState()
     val config by viewModel.bridgeConfig.collectAsState()
     val ext = MrGramTheme.colors
     val primary = MaterialTheme.colorScheme.primary
@@ -329,20 +337,70 @@ fun S6RadarBridgeScreen(
             }
         }
 
-        // 3. Bridge & DTN Impact Card
+        // 3. Bridge & DTN Carrier Queue Card (Step 6)
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = ext.card),
             border = BorderStroke(1.dp, ext.cardBorder),
             shape = RoundedCornerShape(14.dp),
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Bridge & DTN Impact", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("DTN Carrier Queue & Impact", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    if (dtnSummary.sosCount > 0) {
+                        Surface(color = ext.dangerSoft, shape = RoundedCornerShape(999.dp)) {
+                            Text(
+                                "${dtnSummary.sosCount} SOS",
+                                color = ext.danger,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+                val activeCount = maxOf(dtnCount, dtnSummary.count)
+                val usedKb = dtnSummary.totalBytes / 1024f
+                val dtnCapFraction = (dtnSummary.totalBytes.toFloat() / com.mrgram.daemon.DtnSyncLoop.DEFAULT_MAX_OUTBOX_BYTES.toFloat()).coerceIn(0f, 1f)
                 Text(
-                    "Helped deliver ${config.helpedDeliverCount} messages · Carrying $dtnCount DTN bundles (Bloom sync activates in Step 6).",
+                    text = "Carrying $activeCount DTN ${if (activeCount == 1) "bundle" else "bundles"} · Helped deliver ${config.helpedDeliverCount} messages",
                     style = MaterialTheme.typography.bodySmall,
-                    color = ext.muted,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
+                LinearProgressIndicator(
+                    progress = { dtnCapFraction },
+                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.1f KB / 8.0 MB buffered (Bloom 60s sync)", usedKb),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.muted,
+                    )
+                    if (activeCount > 0) {
+                        Surface(
+                            onClick = viewModel::clearDtnCache,
+                            color = ext.dangerSoft,
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text(
+                                "Clear Cache",
+                                color = ext.danger,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

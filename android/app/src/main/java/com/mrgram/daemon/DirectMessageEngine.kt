@@ -78,6 +78,7 @@ sealed class IncomingPacketResult {
         val flare: SosFlareEntity,
         val isNew: Boolean,
         val forward: ForwardDirective?,
+        val rawBytes: ByteArray = ByteArray(0),
     ) : IncomingPacketResult()
     data class GatewayBeaconReceived(
         val gateway: GatewayEntity,
@@ -92,6 +93,19 @@ sealed class IncomingPacketResult {
         val destTagHex: String,
         val reason: String,
         val returnPeerAddress: String,
+    ) : IncomingPacketResult()
+    data class BloomReqReceived(
+        val packet: MrGramPacket,
+        val fromPeerAddress: String,
+    ) : IncomingPacketResult()
+    data class BloomResReceived(
+        val packet: MrGramPacket,
+        val fromPeerAddress: String,
+    ) : IncomingPacketResult()
+    data class DtnBundleReceived(
+        val packet: MrGramPacket,
+        val rawBytes: ByteArray,
+        val fromPeerAddress: String,
     ) : IncomingPacketResult()
     data class AckApplied(val msgId: String) : IncomingPacketResult()
     data class Forward(val directive: ForwardDirective) : IncomingPacketResult()
@@ -446,6 +460,26 @@ class DirectMessageEngine @Inject constructor(
         }
     }
 
+    suspend fun recordDtnParkedTrace(
+        msgId: String,
+        copiesLeft: Int = DtnSyncLoop.DEFAULT_DTN_COPIES_LEFT,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ) {
+        traceMutex.withLock {
+            val existing = messageDao.getById(msgId) ?: return
+            val currentStage = DeliveryStatus.fromNameOrDefault(existing.status)
+            if (currentStage.stage >= DeliveryStatus.AT_SERVER.stage) return
+            if (existing.routeTrace.contains("DTN Outbox")) return
+            val updatedTrace = appendTrace(
+                existing.routeTrace,
+                existing.status,
+                nowSec,
+                "Stored in DTN Outbox (copies=$copiesLeft)",
+            )
+            messageDao.updateStatus(msgId, existing.status, updatedTrace)
+        }
+    }
+
     suspend fun buildReachLeasePacket(
         gwId: String,
         hopDistance: Int,
@@ -654,6 +688,41 @@ class DirectMessageEngine @Inject constructor(
         }.getOrDefault(emptyList())
     }.distinct().take(4096)
 
+    suspend fun collectRecoverySubscribedDestTags(
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+        pastHours: Long = 48L,
+        futureHours: Long = 48L,
+    ): List<String> {
+        val secrets = contactDao.getAllSnapshot().mapNotNull { contact ->
+            runCatching { HexUtils.fromHex(contact.sharedRendezvousSecret) }.getOrNull()
+        }
+        if (secrets.isEmpty()) return emptyList()
+
+        val deltas = buildList {
+            add(0L)
+            val maxSpan = maxOf(pastHours, futureHours)
+            for (d in 1L..maxSpan) {
+                if (d <= pastHours) add(-d)
+                if (d <= futureHours) add(d)
+            }
+        }
+        val out = LinkedHashSet<String>()
+        for (delta in deltas) {
+            val windowSec = nowSec + delta * RotatingTagGenerator.TAG_WINDOW_SECONDS
+            for (secret in secrets) {
+                if (out.size >= 4096) return out.toList()
+                out.add(HexUtils.toHex(RotatingTagGenerator.deriveDestTag(secret, windowSec)))
+            }
+        }
+        return out.toList()
+    }
+
+    private fun tagMatchesForPacket(secret: ByteArray, pkt: MrGramPacket, nowSec: Long): Boolean {
+        if (RotatingTagGenerator.matches(secret, pkt.destTag, nowSec)) return true
+        return pkt.createdAt in (nowSec - MESSAGE_TTL_SEC)..(nowSec + 3600L) &&
+            RotatingTagGenerator.matches(secret, pkt.destTag, pkt.createdAt)
+    }
+
     suspend fun handleIncomingFrame(
         rawBytes: ByteArray,
         fromPeerLabel: String,
@@ -668,7 +737,7 @@ class DirectMessageEngine @Inject constructor(
             return IncomingPacketResult.Dropped
         }
 
-        if (pkt.expiresAt < nowSec) {
+        if (pkt.expiresAt < nowSec || pkt.createdAt > nowSec + 300L) {
             return IncomingPacketResult.Dropped
         }
 
@@ -698,10 +767,22 @@ class DirectMessageEngine @Inject constructor(
 
         seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
 
-        // Record BLE reverse paths ("ack:<msgId>") on MSG/BRIDGE_DELIVER, and symmetric forward paths on REACH_LEASE/ACK
+        // Record BLE reverse paths ("ack:<msgId>") on non-DTN MSG/BRIDGE_DELIVER, and symmetric paths on REACH_LEASE/ACK
         if (fromPeerAddress != CLOUD_PEER_ADDRESS) {
             when (pkt.type) {
-                PacketType.MSG, PacketType.BRIDGE_DELIVER -> {
+                PacketType.BRIDGE_DELIVER -> {
+                    val msgReverseKey = "ack:${HexUtils.toHex(pkt.msgId)}"
+                    neighborRouteDao?.upsert(
+                        NeighborRouteEntity(
+                            destTag = msgReverseKey,
+                            nextHopPeerId = fromPeerAddress,
+                            hopCount = pkt.hopCount + 1,
+                            rssi = rssi ?: DEFAULT_RSSI,
+                            lastSeenAt = nowSec,
+                        )
+                    )
+                }
+                PacketType.MSG -> if (pkt.routeHint != RouteHint.DTN) {
                     val msgReverseKey = "ack:${HexUtils.toHex(pkt.msgId)}"
                     neighborRouteDao?.upsert(
                         NeighborRouteEntity(
@@ -729,12 +810,20 @@ class DirectMessageEngine @Inject constructor(
                 if (fromPeerAddress == CLOUD_PEER_ADDRESS) IncomingPacketResult.Dropped
                 else handleIncomingReachLease(pkt, fromPeerAddress, nowSec)
             }
+            PacketType.BLOOM_REQ -> {
+                if (fromPeerAddress == CLOUD_PEER_ADDRESS) IncomingPacketResult.Dropped
+                else IncomingPacketResult.BloomReqReceived(pkt, fromPeerAddress)
+            }
+            PacketType.BLOOM_RES -> {
+                if (fromPeerAddress == CLOUD_PEER_ADDRESS) IncomingPacketResult.Dropped
+                else IncomingPacketResult.BloomResReceived(pkt, fromPeerAddress)
+            }
             PacketType.BRIDGE_DELIVER -> handleIncomingBridgeDeliver(pkt, fromPeerLabel, fromPeerAddress, rssi, nowSec)
             PacketType.REACH_FAILED -> handleIncomingReachFailed(pkt, fromPeerAddress)
-            PacketType.SOS_FLARE -> handleIncomingSosFlare(pkt, fromPeerAddress, nowSec, nowMs)
-            PacketType.MSG -> handleIncomingMsgOrChannel(pkt, fromPeerLabel, fromPeerAddress, rssi, nowSec)
+            PacketType.SOS_FLARE -> handleIncomingSosFlare(pkt, rawBytes, fromPeerAddress, nowSec, nowMs)
+            PacketType.MSG -> handleIncomingMsgOrChannel(pkt, rawBytes, fromPeerLabel, fromPeerAddress, rssi, nowSec)
             PacketType.ACK -> handleIncomingAck(pkt, fromPeerLabel, fromPeerAddress, nowSec)
-            else -> IncomingPacketResult.Dropped // BLOOM, FILE arrive in Steps 6-7
+            else -> IncomingPacketResult.Dropped // FILE arrives in Step 7
         }
     }
 
@@ -743,6 +832,7 @@ class DirectMessageEngine @Inject constructor(
         neighborRouteDao?.pruneOlderThan(nowSec - ROUTE_RETENTION_SEC)
         gatewayDao?.pruneExpired(nowSec)
         sosFlareDao?.pruneExpired(nowSec)
+        dtnOutboxDao?.pruneExpired(nowSec)
         rateLimiter.pruneStale(nowSec * 1000L)
     }
 
@@ -780,17 +870,18 @@ class DirectMessageEngine @Inject constructor(
 
     private suspend fun handleIncomingMsgOrChannel(
         pkt: MrGramPacket,
+        rawBytes: ByteArray,
         fromPeerLabel: String,
         fromPeerAddress: String,
         rssi: Int?,
         nowSec: Long,
     ): IncomingPacketResult {
-        // 1. Check 1-on-1 contacts first
+        // 1. Check 1-on-1 contacts first (including 48h createdAt window for DTN bundles)
         val contacts = contactDao.getAllSnapshot()
         val matchedContact = contacts.firstOrNull { contact ->
             val secret = runCatching { HexUtils.fromHex(contact.sharedRendezvousSecret) }.getOrNull()
                 ?: return@firstOrNull false
-            RotatingTagGenerator.matches(secret, pkt.destTag, nowSec)
+            tagMatchesForPacket(secret, pkt, nowSec)
         }
         if (matchedContact != null) {
             return decryptAndStoreDirectMsg(pkt, matchedContact, fromPeerLabel, rssi, nowSec)
@@ -805,7 +896,16 @@ class DirectMessageEngine @Inject constructor(
             return decrypted ?: IncomingPacketResult.Dropped
         }
 
-        // 3. Not for us -> relay onward if hopLimit > 0
+        // 3. Carried DTN bundles are parked in dtn_outbox for offline Bloom sync / reconnect upload
+        if (pkt.routeHint == RouteHint.DTN && pkt.powNonce == 0L) {
+            return if (fromPeerAddress == CLOUD_PEER_ADDRESS) {
+                IncomingPacketResult.Dropped
+            } else {
+                IncomingPacketResult.DtnBundleReceived(pkt, rawBytes, fromPeerAddress)
+            }
+        }
+
+        // 4. Not for us -> relay onward if hopLimit > 0
         val forward = buildForwardDirective(pkt, fromPeerAddress, forceFlood = pkt.powNonce > 0L)
         return if (forward != null) IncomingPacketResult.Forward(forward) else IncomingPacketResult.Dropped
     }
@@ -979,7 +1079,7 @@ class DirectMessageEngine @Inject constructor(
         val contact = contactDao.getById(existing.chatId) ?: return IncomingPacketResult.Dropped
         val secret = runCatching { HexUtils.fromHex(contact.sharedRendezvousSecret) }.getOrNull()
             ?: return IncomingPacketResult.Dropped
-        if (!RotatingTagGenerator.matches(secret, pkt.destTag, nowSec)) {
+        if (!tagMatchesForPacket(secret, pkt, nowSec)) {
             return IncomingPacketResult.Dropped
         }
 
@@ -1032,6 +1132,7 @@ class DirectMessageEngine @Inject constructor(
 
     private suspend fun handleIncomingSosFlare(
         pkt: MrGramPacket,
+        rawBytes: ByteArray,
         fromPeerAddress: String,
         nowSec: Long,
         nowMs: Long,
@@ -1082,6 +1183,7 @@ class DirectMessageEngine @Inject constructor(
             flare = flare,
             isNew = inserted != -1L,
             forward = forward,
+            rawBytes = rawBytes,
         )
     }
 
