@@ -39,6 +39,7 @@ data class BlePhyCapabilities(
 class BleAdvertiserLoop @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
+    private val advLock = Any()
     private var advertiser: BluetoothLeAdvertiser? = null
     private var activeCallback: AdvertiseCallback? = null
     private var activeSetCallback: AdvertisingSetCallback? = null
@@ -64,8 +65,9 @@ class BleAdvertiserLoop @Inject constructor(
         isBridge: Boolean = false,
         bridgeHopCount: Int = 0,
         preferCodedPhy: Boolean = false,
-    ): Boolean {
-        stop()
+        onPhyModeChanged: (BlePhyMode) -> Unit = {},
+    ): Boolean = synchronized(advLock) {
+        stopLocked()
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
         if (adapter == null || !adapter.isEnabled) {
             Log.w(TAG, "Bluetooth adapter unavailable or disabled; skipping advertising")
@@ -90,11 +92,12 @@ class BleAdvertiserLoop @Inject constructor(
                 isBridge = isBridge,
                 bridgeHopCount = bridgeHopCount,
                 mfgPayload = payload,
+                onPhyModeChanged = onPhyModeChanged,
             )
             if (startedCoded) return true
         }
 
-        return startLegacyAdvertising(leAdvertiser, payload)
+        return startLegacyAdvertising(leAdvertiser, payload, onPhyModeChanged)
     }
 
     @SuppressLint("MissingPermission")
@@ -104,6 +107,7 @@ class BleAdvertiserLoop @Inject constructor(
         isBridge: Boolean,
         bridgeHopCount: Int,
         mfgPayload: ByteArray,
+        onPhyModeChanged: (BlePhyMode) -> Unit,
     ): Boolean {
         val params = AdvertisingSetParameters.Builder()
             .setLegacyMode(false)
@@ -122,32 +126,50 @@ class BleAdvertiserLoop @Inject constructor(
             .addManufacturerData(BleConstants.MANUFACTURER_ID, mfgPayload)
             .build()
 
-        val setCallback = object : AdvertisingSetCallback() {
+        lateinit var setCallback: AdvertisingSetCallback
+        setCallback = object : AdvertisingSetCallback() {
             override fun onAdvertisingSetStarted(advertisingSet: AdvertisingSet?, txPower: Int, status: Int) {
-                if (status == ADVERTISE_SUCCESS && advertisingSet != null) {
-                    activeAdvertisingSet = advertisingSet
-                    isAdvertising = true
-                    activePhyMode = BlePhyMode.CODED_LONG_RANGE
-                    Log.i(TAG, "BLE 5.0 Coded PHY extended advertising started (txPower=$txPower)")
+                var fellBack = false
+                synchronized(advLock) {
+                    if (activeSetCallback !== setCallback) return
+                    if (status == ADVERTISE_SUCCESS && advertisingSet != null) {
+                        activeAdvertisingSet = advertisingSet
+                        isAdvertising = true
+                        activePhyMode = BlePhyMode.CODED_LONG_RANGE
+                    } else {
+                        activeSetCallback = null
+                        activeAdvertisingSet = null
+                        activePhyMode = BlePhyMode.STANDARD_1M
+                        fellBack = true
+                        if (advertiser === leAdvertiser) {
+                            startLegacyAdvertising(
+                                leAdvertiser,
+                                BleAdvertPayload(
+                                    ephemeralNodeId = ephemeralNodeId,
+                                    isBridge = isBridge,
+                                    bridgeHopCount = bridgeHopCount,
+                                ).encode(),
+                                onPhyModeChanged,
+                            )
+                        }
+                    }
+                }
+                if (fellBack) {
+                    Log.w(TAG, "Coded PHY extended advertising rejected (status=$status); fell back to 1M legacy")
+                    onPhyModeChanged(BlePhyMode.STANDARD_1M)
                 } else {
-                    Log.w(TAG, "Coded PHY extended advertising rejected (status=$status); falling back to 1M legacy")
-                    activeSetCallback = null
-                    activeAdvertisingSet = null
-                    activePhyMode = BlePhyMode.STANDARD_1M
-                    startLegacyAdvertising(
-                        leAdvertiser,
-                        BleAdvertPayload(
-                            ephemeralNodeId = ephemeralNodeId,
-                            isBridge = isBridge,
-                            bridgeHopCount = bridgeHopCount,
-                        ).encode(),
-                    )
+                    Log.i(TAG, "BLE 5.0 Coded PHY extended advertising started (txPower=$txPower)")
+                    onPhyModeChanged(BlePhyMode.CODED_LONG_RANGE)
                 }
             }
 
             override fun onAdvertisingSetStopped(advertisingSet: AdvertisingSet?) {
-                activeAdvertisingSet = null
-                isAdvertising = false
+                synchronized(advLock) {
+                    if (activeAdvertisingSet === advertisingSet) {
+                        activeAdvertisingSet = null
+                        isAdvertising = false
+                    }
+                }
             }
         }
 
@@ -156,17 +178,24 @@ class BleAdvertiserLoop @Inject constructor(
             activeSetCallback = setCallback
             leAdvertiser.startAdvertisingSet(params, extData, null, null, null, setCallback)
             activePhyMode = BlePhyMode.CODED_LONG_RANGE
+            onPhyModeChanged(BlePhyMode.CODED_LONG_RANGE)
             true
         }.onFailure { err ->
             activeSetCallback = null
             activePhyMode = BlePhyMode.STANDARD_1M
+            onPhyModeChanged(BlePhyMode.STANDARD_1M)
             Log.w(TAG, "Coded PHY startAdvertisingSet threw; falling back to 1M legacy", err)
         }.getOrDefault(false)
     }
 
     @SuppressLint("MissingPermission")
-    private fun startLegacyAdvertising(leAdvertiser: BluetoothLeAdvertiser, payload: ByteArray): Boolean {
+    private fun startLegacyAdvertising(
+        leAdvertiser: BluetoothLeAdvertiser,
+        payload: ByteArray,
+        onPhyModeChanged: (BlePhyMode) -> Unit,
+    ): Boolean {
         activePhyMode = BlePhyMode.STANDARD_1M
+        onPhyModeChanged(BlePhyMode.STANDARD_1M)
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
@@ -188,15 +217,25 @@ class BleAdvertiserLoop @Inject constructor(
             .addManufacturerData(BleConstants.MANUFACTURER_ID, payload)
             .build()
 
-        val callback = object : AdvertiseCallback() {
+        lateinit var callback: AdvertiseCallback
+        callback = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
-                isAdvertising = true
-                activePhyMode = BlePhyMode.STANDARD_1M
+                synchronized(advLock) {
+                    if (activeCallback !== callback) return
+                    isAdvertising = true
+                    activePhyMode = BlePhyMode.STANDARD_1M
+                }
+                onPhyModeChanged(BlePhyMode.STANDARD_1M)
                 Log.i(TAG, "BLE 1M legacy advertising started")
             }
 
             override fun onStartFailure(errorCode: Int) {
-                isAdvertising = false
+                synchronized(advLock) {
+                    if (activeCallback !== callback) return
+                    isAdvertising = false
+                    activePhyMode = BlePhyMode.STANDARD_1M
+                }
+                onPhyModeChanged(BlePhyMode.STANDARD_1M)
                 Log.w(TAG, "BLE legacy advertising failed with code=$errorCode")
             }
         }
@@ -207,13 +246,21 @@ class BleAdvertiserLoop @Inject constructor(
             leAdvertiser.startAdvertising(settings, primaryData, scanResponse, callback)
             true
         }.onFailure { err ->
+            if (activeCallback === callback) {
+                activeCallback = null
+            }
             isAdvertising = false
             Log.w(TAG, "Unable to start BLE legacy advertising", err)
         }.getOrDefault(false)
     }
 
     @SuppressLint("MissingPermission")
-    fun stop() {
+    fun stop() = synchronized(advLock) {
+        stopLocked()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopLocked() {
         val cb = activeCallback
         val setCb = activeSetCallback
         val adv = advertiser

@@ -1,5 +1,6 @@
 package com.mrgram.daemon
 
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -7,9 +8,11 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -95,7 +99,7 @@ interface LoraLinkDriver {
  * for USB-OTG CDC-ACM & BLE UART SX1262 transceivers (`S8-H5`).
  */
 object LoraKissCodec {
-    private const val FEND: Int = 0xC0
+    internal const val FEND: Int = 0xC0
     private const val FESC: Int = 0xDB
     private const val TFEND: Int = 0xDC
     private const val TFESC: Int = 0xDD
@@ -177,8 +181,58 @@ object LoraKissCodec {
 }
 
 /**
+ * Bounded streaming KISS frame reassembler (`S8.1-H2`).
+ * Handles both fragmented USB 64-byte bulk transfers and coalesced multi-frame bursts.
+ */
+class KissStreamAccumulator(
+    private val maxFrameBytes: Int = DEFAULT_MAX_BUFFER_BYTES,
+) {
+    private val buf = ByteArrayOutputStream(256)
+    private var inFrame = false
+
+    @Synchronized
+    fun push(chunk: ByteArray): List<ByteArray> {
+        if (chunk.isEmpty()) return emptyList()
+        val frames = ArrayList<ByteArray>(2)
+        for (rawByte in chunk) {
+            val b = rawByte.toInt() and 0xFF
+            if (b == LoraKissCodec.FEND) {
+                if (inFrame && buf.size() > 0) {
+                    val out = ByteArrayOutputStream(buf.size() + 2)
+                    out.write(LoraKissCodec.FEND)
+                    buf.writeTo(out)
+                    out.write(LoraKissCodec.FEND)
+                    frames.add(out.toByteArray())
+                    buf.reset()
+                }
+                inFrame = true
+            } else if (inFrame) {
+                if (buf.size() >= maxFrameBytes) {
+                    // Corrupt/runaway frame exceeding buffer limit: reset cleanly
+                    buf.reset()
+                    inFrame = false
+                } else {
+                    buf.write(b)
+                }
+            }
+        }
+        return frames
+    }
+
+    @Synchronized
+    fun reset() {
+        buf.reset()
+        inFrame = false
+    }
+
+    companion object {
+        const val DEFAULT_MAX_BUFFER_BYTES = 1024
+    }
+}
+
+/**
  * Real Android `UsbManager` driver probing USB-OTG serial chips (`CP210x`, `CH340`, `ESP32-S3 USB-JTAG`, `FTDI`)
- * with safe handling when `UsbManager` is absent or permission has not been granted.
+ * with Android host permission prompting, CDC-ACM `115200 8N1` line coding, and safe detach handling.
  */
 class UsbSerialLoraDriver(
     private val context: Context,
@@ -218,7 +272,10 @@ class UsbSerialLoraDriver(
         val mgr = usbManager ?: return@withContext false
         val usbDev = mgr.deviceList.values.firstOrNull { "usb:${it.deviceName}" == device.id }
             ?: return@withContext false
-        if (!mgr.hasPermission(usbDev)) return@withContext false
+        if (!mgr.hasPermission(usbDev)) {
+            val granted = requestUsbPermission(mgr, usbDev)
+            if (!granted) return@withContext false
+        }
 
         val intf = findBulkInterface(usbDev) ?: return@withContext false
         val endpoints = findBulkEndpoints(intf) ?: return@withContext false
@@ -228,14 +285,17 @@ class UsbSerialLoraDriver(
             return@withContext false
         }
 
+        configureCdcLineCoding(conn, intf.id)
+
         openConnection = conn
         openInterface = intf
         inEndpoint = endpoints.first
         outEndpoint = endpoints.second
 
         setBand(band)
+        val readBufSize = endpoints.first.maxPacketSize.coerceIn(64, 512)
         readJob = scope.launch {
-            val buf = ByteArray(512)
+            val buf = ByteArray(readBufSize)
             while (isActive && openConnection != null) {
                 val read = runCatching {
                     conn.bulkTransfer(inEndpoint, buf, buf.size, 500)
@@ -247,6 +307,59 @@ class UsbSerialLoraDriver(
         }
         true
     }
+
+    private suspend fun requestUsbPermission(mgr: UsbManager, usbDev: UsbDevice): Boolean {
+        val result = CompletableDeferred<Boolean>()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != ACTION_USB_PERMISSION) return
+                val extraDev = extractUsbDevice(intent)
+                if (extraDev != null && extraDev.deviceId != usbDev.deviceId) return
+                val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                result.complete(granted)
+            }
+        }
+        val filter = IntentFilter(ACTION_USB_PERMISSION)
+        val registered = runCatching {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.isSuccess
+        if (!registered) return false
+
+        return try {
+            val permIntent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val pendingIntent = PendingIntent.getBroadcast(context, usbDev.deviceId, permIntent, flags)
+            mgr.requestPermission(usbDev, pendingIntent)
+            withTimeoutOrNull(USB_PERMISSION_TIMEOUT_MS) { result.await() } ?: false
+        } finally {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    private fun configureCdcLineCoding(
+        conn: android.hardware.usb.UsbDeviceConnection,
+        interfaceId: Int,
+    ) {
+        // CDC-ACM SET_LINE_CODING: 115200 baud LE (0x0001C200), 1 stop bit (0), no parity (0), 8 data bits (8)
+        val lineCoding = byteArrayOf(
+            0x00, 0xC2.toByte(), 0x01, 0x00,
+            0x00, 0x00, 0x08,
+        )
+        runCatching {
+            conn.controlTransfer(0x21, 0x20, 0, interfaceId, lineCoding, lineCoding.size, 500)
+            // CDC-ACM SET_CONTROL_LINE_STATE: DTR (bit 0) | RTS (bit 1) = 0x03
+            conn.controlTransfer(0x21, 0x22, 0x03, interfaceId, null, 0, 500)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractUsbDevice(intent: Intent): UsbDevice? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
 
     override suspend fun setBand(band: LoraBand): Boolean = withContext(Dispatchers.IO) {
         val conn = openConnection ?: return@withContext false
@@ -311,6 +424,8 @@ class UsbSerialLoraDriver(
 
     companion object {
         private val KNOWN_LORA_USB_VIDS = setOf(0x10C4, 0x1A86, 0x303A, 0x0403, 0x239A, 0x2E8A)
+        private const val ACTION_USB_PERMISSION = "com.mrgram.USB_PERMISSION"
+        private const val USB_PERMISSION_TIMEOUT_MS = 15_000L
     }
 }
 
@@ -329,6 +444,7 @@ class LoraBridgeAdapter @Inject constructor(
     private var driver: LoraLinkDriver = UsbSerialLoraDriver(context)
     private var driverCollectJob: Job? = null
     private val usbReceiverRegistered = AtomicBoolean(false)
+    private val kissAccumulator = KissStreamAccumulator()
 
     private val _status = MutableStateFlow(LoraStatusSnapshot())
     val status: StateFlow<LoraStatusSnapshot> = _status.asStateFlow()
@@ -341,13 +457,26 @@ class LoraBridgeAdapter @Inject constructor(
 
     private val usbDetachReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
-            if (intent?.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
-                scope.launch {
-                    handleHardwareDetached("USB-OTG LoRa unplugged — falling back to BLE/DTN")
-                }
+            if (intent?.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
+            val active = _status.value.activeDevice ?: return
+            if (active.mode != LoraConnectionMode.USB_OTG) return
+            val detachedDev = extractUsbDeviceExtra(intent)
+            if (detachedDev != null && "usb:${detachedDev.deviceName}" != active.id) {
+                return
+            }
+            scope.launch {
+                handleHardwareDetached("USB-OTG LoRa unplugged — falling back to BLE/DTN")
             }
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun extractUsbDeviceExtra(intent: Intent): UsbDevice? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
 
     /** Replaces the hardware driver (used by tests or optional BLE UART UART adapter bindings). */
     fun setDriverForTesting(customDriver: LoraLinkDriver) {
@@ -401,11 +530,15 @@ class LoraBridgeAdapter @Inject constructor(
         }
 
         driverCollectJob?.cancel()
+        kissAccumulator.reset()
         driverCollectJob = scope.launch {
-            driver.incomingKissFrames.collect { kissRaw ->
-                val decoded = LoraKissCodec.decodeFrame(kissRaw) ?: return@collect
-                _status.value = _status.value.copy(rxCount = _status.value.rxCount + 1L)
-                _incomingFrames.emit(decoded)
+            driver.incomingKissFrames.collect { chunk ->
+                val completeFrames = kissAccumulator.push(chunk)
+                for (frame in completeFrames) {
+                    val decoded = LoraKissCodec.decodeFrame(frame) ?: continue
+                    _status.value = _status.value.copy(rxCount = _status.value.rxCount + 1L)
+                    _incomingFrames.emit(decoded)
+                }
             }
         }
 
@@ -421,6 +554,7 @@ class LoraBridgeAdapter @Inject constructor(
     suspend fun disconnect(reason: String = "LoRa transceiver disconnected — BLE/DTN active") = lock.withLock {
         driverCollectJob?.cancel()
         driverCollectJob = null
+        kissAccumulator.reset()
         runCatching { driver.close() }
         _status.value = _status.value.copy(
             connected = false,

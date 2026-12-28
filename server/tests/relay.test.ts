@@ -1260,21 +1260,56 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
     const syncAllResp = await fetch(`${baseUrl}/api/v1/directory/sync?since=0&limit=50`);
     expect(syncAllResp.status).toBe(200);
     const syncBody = (await syncAllResp.json()) as {
-      entries: Array<{ uid: string; handle: string; serverRoutingToken: string }>;
+      entries: Array<{
+        uid: string;
+        handle: string;
+        displayName: string;
+        serverRoutingToken: string;
+        ed25519Pub: string;
+        x25519Pub: string;
+        sig: string;
+      }>;
       syncedAt: number;
     };
     expect(syncBody.entries.length).toBe(2);
     expect(syncBody.entries.map((e) => e.handle).sort()).toEqual(['alice_trek', 'bob_peak']);
+    expect(syncBody.entries.every((e) => typeof e.sig === 'string' && e.sig.length === 128)).toBe(true);
     expect(syncBody.syncedAt).toBeGreaterThan(0);
 
-    const syncLimitResp = await fetch(`${baseUrl}/api/v1/directory/sync?since=0&limit=1`);
-    expect(syncLimitResp.status).toBe(200);
-    const limited = (await syncLimitResp.json()) as { entries: unknown[] };
-    expect(limited.entries.length).toBe(1);
+    const lookupResp = await fetch(`${baseUrl}/api/v1/directory/lookup?handle=bob_peak`);
+    expect(lookupResp.status).toBe(200);
+    const lookupBody = (await lookupResp.json()) as { entry: { sig: string } };
+    expect(lookupBody.entry.sig.length).toBe(128);
+
+    // Ascending order check: directly insert an older + newer entry into directoryStore and verify since pagination
+    const oldEntry = {
+      ...syncBody.entries[0]!,
+      serverRoutingToken: '00'.repeat(16),
+      uid: '00'.repeat(16),
+      handle: 'oldest_user',
+      updatedAt: 100,
+    };
+    await server.directoryStore.upsert(oldEntry);
+    const ascResp = await fetch(`${baseUrl}/api/v1/directory/sync?since=0&limit=1`);
+    expect(ascResp.status).toBe(200);
+    const ascBody = (await ascResp.json()) as { entries: Array<{ handle: string; updatedAt: number }> };
+    expect(ascBody.entries.length).toBe(1);
+    expect(ascBody.entries[0]!.handle).toBe('oldest_user');
 
     const futureResp = await fetch(`${baseUrl}/api/v1/directory/sync?since=${Math.floor(Date.now() / 1000) + 3600}`);
     expect(futureResp.status).toBe(200);
     const futureBody = (await futureResp.json()) as { entries: unknown[] };
     expect(futureBody.entries.length).toBe(0);
+
+    // Per-IP rate limit (30 req/min) blocks unthrottled scraping with HTTP 429
+    let hit429 = false;
+    for (let i = 0; i < 35; i++) {
+      const r = await fetch(`${baseUrl}/api/v1/directory/sync?since=0&limit=10`);
+      if (r.status === 429) {
+        hit429 = true;
+        break;
+      }
+    }
+    expect(hit429).toBe(true);
   });
 });

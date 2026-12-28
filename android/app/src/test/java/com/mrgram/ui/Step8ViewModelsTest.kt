@@ -98,8 +98,25 @@ class Step8ViewModelsTest {
         }
         val aliceEnt = aliceId.getIdentity()!!
         val bobEnt = bobId.getIdentity()!!
+        val bobSecrets = bobId.getVaultSecrets()!!
         val bobToken = HexUtils.toHex(CryptoManager.deriveServerRoutingToken(HexUtils.fromHex(bobEnt.ed25519Pub)))
         val aliceToken = HexUtils.toHex(CryptoManager.deriveServerRoutingToken(HexUtils.fromHex(aliceEnt.ed25519Pub)))
+
+        val bobSig = HexUtils.toHex(
+            CryptoManager.signEd25519(
+                bobSecrets.ed25519Priv,
+                CryptoManager.buildDirectoryRegisterPayload(bobToken, "bob_b", bobEnt.x25519Pub),
+            )
+        )
+        // Third party with valid Ed25519 UID/token/sig for original X25519, but relay swapped X25519 pubkey -> MUST BE REJECTED!
+        val malloryDerived = CryptoManager.deriveIdentityFromMnemonic(MnemonicHelper.entropyToMnemonic(ByteArray(16) { 0x55 }))
+        val malloryToken = HexUtils.toHex(CryptoManager.deriveServerRoutingToken(malloryDerived.ed25519Pub))
+        val malloryRealSig = HexUtils.toHex(
+            CryptoManager.signEd25519(
+                malloryDerived.ed25519Priv,
+                CryptoManager.buildDirectoryRegisterPayload(malloryToken, "mallory_m", HexUtils.toHex(malloryDerived.x25519Pub)),
+            )
+        )
 
         val entries = JSONArray()
             .put(
@@ -110,33 +127,54 @@ class Step8ViewModelsTest {
                     .put("displayName", "Bob Peak")
                     .put("ed25519Pub", bobEnt.ed25519Pub)
                     .put("x25519Pub", bobEnt.x25519Pub)
+                    .put("sig", bobSig)
             )
             .put(
-                // Tampered entry with invalid UID must be rejected locally!
+                // Forged X25519 substitution keeping Mallory's valid UID + token + original sig -> MUST BE REJECTED!
                 JSONObject()
-                    .put("uid", "ffffffffffffffffffffffffffffffff")
-                    .put("serverRoutingToken", bobToken)
-                    .put("handle", "mallory")
+                    .put("uid", HexUtils.toHex(malloryDerived.uid))
+                    .put("serverRoutingToken", malloryToken)
+                    .put("handle", "mallory_m")
                     .put("displayName", "Mallory")
-                    .put("ed25519Pub", bobEnt.ed25519Pub)
+                    .put("ed25519Pub", HexUtils.toHex(malloryDerived.ed25519Pub))
                     .put("x25519Pub", bobEnt.x25519Pub)
+                    .put("sig", malloryRealSig)
             )
         val payloadBytes = JSONObject().put("entries", entries).put("syncedAt", 5_000L).toString().toByteArray(Charsets.UTF_8)
+        val forgedLookupBytes = JSONObject()
+            .put(
+                "entry",
+                JSONObject()
+                    .put("uid", HexUtils.toHex(malloryDerived.uid))
+                    .put("serverRoutingToken", malloryToken)
+                    .put("handle", "mallory_m")
+                    .put("displayName", "Mallory")
+                    .put("ed25519Pub", HexUtils.toHex(malloryDerived.ed25519Pub))
+                    .put("x25519Pub", bobEnt.x25519Pub)
+                    .put("sig", malloryRealSig)
+            )
+            .toString()
+            .toByteArray(Charsets.UTF_8)
 
         val serverSocket = ServerSocket(0)
         val serverThread = thread(isDaemon = true) {
             runCatching {
-                serverSocket.accept().use { sock ->
-                    val reader = sock.getInputStream().bufferedReader(Charsets.UTF_8)
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isEmpty()) break
-                    }
-                    val header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${payloadBytes.size}\r\nConnection: close\r\n\r\n"
-                    sock.getOutputStream().use { out ->
-                        out.write(header.toByteArray(Charsets.US_ASCII))
-                        out.write(payloadBytes)
-                        out.flush()
+                repeat(2) {
+                    val sock = runCatching { serverSocket.accept() }.getOrNull() ?: return@runCatching
+                    sock.use {
+                        val reader = it.getInputStream().bufferedReader(Charsets.UTF_8)
+                        val firstLine = reader.readLine() ?: return@use
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val body = if (firstLine.contains("/directory/lookup")) forgedLookupBytes else payloadBytes
+                        val header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                        it.getOutputStream().use { out ->
+                            out.write(header.toByteArray(Charsets.US_ASCII))
+                            out.write(body)
+                            out.flush()
+                        }
                     }
                 }
             }
@@ -166,10 +204,14 @@ class Step8ViewModelsTest {
             assertTrue(s7.preTripSyncNotice.value!!.contains("Synced 1 contact keys"))
             val cachedBob = dbAlice.contactDao().getById(bobEnt.uid)
             assertNotNull("Bob must be cached locally after Pre-Trip Sync", cachedBob)
+            assertEquals(null, dbAlice.contactDao().getById(HexUtils.toHex(malloryDerived.uid)))
             assertFalse("Directory-synced contact should not claim verifiedViaQr until scanned", cachedBob!!.verifiedViaQr)
 
+            // Direct @handle lookup must also reject tampered X25519 signature
+            val forgedLookupRes = dirAlice.lookupAndAddContact("mallory_m", nowEpochSec = 1005L)
+            assertTrue("Forged directory lookup entry must fail signature verification", forgedLookupRes.isFailure)
+
             // Now simulate going COMPLETELY OFFLINE: Bob pairs Alice via directory too, Alice sends E2EE text with zero QR scan
-            val bobSecrets = bobId.getVaultSecrets()!!
             val sharedOnBob = CryptoManager.deriveSharedRendezvousSecret(
                 myX25519Priv = bobSecrets.x25519Priv,
                 peerX25519Pub = HexUtils.fromHex(aliceEnt.x25519Pub),

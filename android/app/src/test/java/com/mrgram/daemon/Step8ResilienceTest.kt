@@ -361,4 +361,81 @@ class Step8ResilienceTest {
         assertFalse(dbAlice.seenPacketDao().hasSeen(firstPktIdHex))
         assertEquals(0, dbAlice.neighborRouteDao().observeAll().first().size)
     }
+
+    @Test
+    fun `S8_1 KissStreamAccumulator reassembles 64B USB chunks and coalesced multi-frame bursts`() = runBlocking {
+        val adapter = LoraBridgeAdapter(ctx)
+        val rxFlow = MutableSharedFlow<ByteArray>(extraBufferCapacity = 16)
+        adapter.setDriverForTesting(object : LoraLinkDriver {
+            override val incomingKissFrames: Flow<ByteArray> = rxFlow
+            override suspend fun scanDevices() = listOf(LoraDeviceDescriptor("usb:/dev/ttyUSB0", "Heltec V3", LoraConnectionMode.USB_OTG))
+            override suspend fun open(device: LoraDeviceDescriptor, band: LoraBand) = true
+            override suspend fun setBand(band: LoraBand) = true
+            override suspend fun sendRawFrame(kissBytes: ByteArray) = true
+            override suspend fun sendPing(band: LoraBand): LoraPingResult? = null
+            override suspend fun close() {}
+        })
+
+        val dev = adapter.scanTransceivers().first()
+        assertTrue(adapter.connect(dev))
+
+        val collected = ArrayList<ByteArray>()
+        val rxReady = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val collectJob = launch(kotlinx.coroutines.Dispatchers.Default) {
+            withTimeout(5_000L) {
+                (adapter.incomingFrames as SharedFlow<ByteArray>)
+                    .onSubscription { rxReady.complete(Unit) }
+                    .take(3)
+                    .toList(collected)
+            }
+        }
+        rxReady.await()
+
+        // 1) Fragmented 160-byte packet across 64-byte USB bulk reads
+        val bigPayload = ByteArray(160) { ((it * 7) and 0xFF).toByte() }
+        val encodedBig = LoraKissCodec.encodeFrame(bigPayload)
+        var offset = 0
+        while (offset < encodedBig.size) {
+            val end = minOf(encodedBig.size, offset + 64)
+            rxFlow.emit(encodedBig.copyOfRange(offset, end))
+            offset = end
+        }
+
+        // 2) Two back-to-back packets coalesced in one read transfer
+        val p2 = "LoRa burst two".toByteArray(Charsets.UTF_8)
+        val p3 = "LoRa burst three".toByteArray(Charsets.UTF_8)
+        rxFlow.emit(LoraKissCodec.encodeFrame(p2) + LoraKissCodec.encodeFrame(p3))
+
+        collectJob.join()
+        assertEquals(3, collected.size)
+        assertTrue(collected[0].contentEquals(bigPayload))
+        assertTrue(collected[1].contentEquals(p2))
+        assertTrue(collected[2].contentEquals(p3))
+        adapter.disconnect()
+    }
+
+    @Test
+    fun `S8_1 LoRa duty-cycle backoff blocks 15s retransmission spam and RateLimiter caps 5000 MAC bursts at 2048`() {
+        // 1) LoRa 120s backoff check via OutboundDeliveryTracker
+        val tracker = com.mrgram.daemon.ble.OutboundDeliveryTracker()
+        val msgId = "deadbeef01020304"
+        val t0 = 1_000_000L
+        assertTrue(tracker.canAttemptTarget(msgId, MeshDaemonService.LORA_SUB_GHZ_TARGET, t0, MeshDaemonService.LORA_RETRY_BACKOFF_MS))
+        tracker.recordAttempt(msgId, MeshDaemonService.LORA_SUB_GHZ_TARGET, t0)
+
+        // 15s, 60s, and 119s later must still remain suppressed
+        assertFalse(tracker.canAttemptTarget(msgId, MeshDaemonService.LORA_SUB_GHZ_TARGET, t0 + 15_000L, MeshDaemonService.LORA_RETRY_BACKOFF_MS))
+        assertFalse(tracker.canAttemptTarget(msgId, MeshDaemonService.LORA_SUB_GHZ_TARGET, t0 + 60_000L, MeshDaemonService.LORA_RETRY_BACKOFF_MS))
+        assertFalse(tracker.canAttemptTarget(msgId, MeshDaemonService.LORA_SUB_GHZ_TARGET, t0 + 119_999L, MeshDaemonService.LORA_RETRY_BACKOFF_MS))
+
+        // At 120s cooldown expiry, next LoRa retry is allowed again
+        assertTrue(tracker.canAttemptTarget(msgId, MeshDaemonService.LORA_SUB_GHZ_TARGET, t0 + 120_000L, MeshDaemonService.LORA_RETRY_BACKOFF_MS))
+
+        // 2) RateLimiter hard cap under 5,000 random-MAC Sybil flood
+        val limiter = RateLimiter()
+        for (i in 0 until 5_000) {
+            limiter.allowNeighborPacket("AA:BB:CC:${(i ushr 16) and 0xFF}:${(i ushr 8) and 0xFF}:${i and 0xFF}", priority = 2, nowMs = t0 + i)
+        }
+        assertEquals(RateLimiter.MAX_TRACKED_NEIGHBORS, limiter.trackedNeighborCount())
+    }
 }

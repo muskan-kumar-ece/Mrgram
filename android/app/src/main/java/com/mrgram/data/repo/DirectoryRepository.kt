@@ -52,13 +52,25 @@ class DirectoryRepository @Inject constructor(
             for (profile in profiles) {
                 val edPub = runCatching { HexUtils.fromHex(profile.ed25519Pub) }.getOrNull() ?: continue
                 val xPub = runCatching { HexUtils.fromHex(profile.x25519Pub) }.getOrNull() ?: continue
-                if (edPub.size != 32 || xPub.size != 32) continue
+                val sigBytes = runCatching { HexUtils.fromHex(profile.sig) }.getOrNull() ?: continue
+                if (edPub.size != 32 || xPub.size != 32 || sigBytes.size != 64) continue
+
+                val cleanHandle = profile.handle.trim().trimStart('@').lowercase()
+                if (cleanHandle.isEmpty()) continue
 
                 val expectedUid = HexUtils.toHex(CryptoManager.blake3(edPub, 16))
                 val expectedToken = HexUtils.toHex(CryptoManager.deriveServerRoutingToken(edPub))
                 if (!profile.uid.equals(expectedUid, ignoreCase = true) ||
                     !profile.serverRoutingToken.equals(expectedToken, ignoreCase = true)
                 ) {
+                    continue
+                }
+                val signedPayload = CryptoManager.buildDirectoryRegisterPayload(
+                    expectedToken,
+                    cleanHandle,
+                    HexUtils.toHex(xPub),
+                )
+                if (!CryptoManager.verifyEd25519(edPub, signedPayload, sigBytes)) {
                     continue
                 }
                 if (expectedUid == myIdentity.uid) continue
@@ -72,14 +84,14 @@ class DirectoryRepository @Inject constructor(
                 val existing = contactDao.getById(expectedUid)
                 if (existing == null) newlyAdded++
                 val cleanName = ChatRepository.sanitizeDisplayName(profile.displayName)
-                    .ifEmpty { "@${profile.handle}" }
+                    .ifEmpty { "@$cleanHandle" }
                 contactDao.upsert(
                     ContactEntity(
                         userId = expectedUid,
                         displayName = cleanName,
-                        handle = profile.handle,
-                        ed25519Pub = profile.ed25519Pub,
-                        x25519Pub = profile.x25519Pub,
+                        handle = cleanHandle,
+                        ed25519Pub = HexUtils.toHex(edPub),
+                        x25519Pub = HexUtils.toHex(xPub),
                         sharedRendezvousSecret = HexUtils.toHex(sharedSecret),
                         serverRoutingToken = expectedToken,
                         verifiedViaQr = existing?.verifiedViaQr ?: false,
@@ -108,6 +120,13 @@ class DirectoryRepository @Inject constructor(
         return runCatching {
             val edPub = HexUtils.fromHex(profile.ed25519Pub)
             val xPub = HexUtils.fromHex(profile.x25519Pub)
+            val sigBytes = runCatching { HexUtils.fromHex(profile.sig) }.getOrNull() ?: ByteArray(0)
+            require(edPub.size == 32 && xPub.size == 32) { "Invalid directory key length" }
+            require(sigBytes.size == 64) { "Directory entry missing Ed25519 key signature" }
+
+            val cleanHandle = profile.handle.trim().trimStart('@').lowercase()
+            require(cleanHandle.isNotEmpty()) { "Directory entry missing handle" }
+
             val expectedUid = HexUtils.toHex(CryptoManager.blake3(edPub, 16))
             val expectedToken = HexUtils.toHex(CryptoManager.deriveServerRoutingToken(edPub))
             require(profile.uid.equals(expectedUid, ignoreCase = true)) {
@@ -115,6 +134,14 @@ class DirectoryRepository @Inject constructor(
             }
             require(profile.serverRoutingToken.equals(expectedToken, ignoreCase = true)) {
                 "Server directory token mismatch"
+            }
+            val signedPayload = CryptoManager.buildDirectoryRegisterPayload(
+                expectedToken,
+                cleanHandle,
+                HexUtils.toHex(xPub),
+            )
+            require(CryptoManager.verifyEd25519(edPub, signedPayload, sigBytes)) {
+                "Invalid Ed25519 signature on directory entry"
             }
             require(expectedUid != myIdentity.uid) { "That is your own handle." }
 
@@ -126,13 +153,13 @@ class DirectoryRepository @Inject constructor(
                 peerUid = HexUtils.fromHex(expectedUid),
             )
             val cleanName = ChatRepository.sanitizeDisplayName(profile.displayName)
-                .ifEmpty { "@${profile.handle}" }
+                .ifEmpty { "@$cleanHandle" }
             val entity = ContactEntity(
                 userId = expectedUid,
                 displayName = cleanName,
-                handle = profile.handle,
-                ed25519Pub = profile.ed25519Pub,
-                x25519Pub = profile.x25519Pub,
+                handle = cleanHandle,
+                ed25519Pub = HexUtils.toHex(edPub),
+                x25519Pub = HexUtils.toHex(xPub),
                 sharedRendezvousSecret = HexUtils.toHex(sharedSecret),
                 serverRoutingToken = expectedToken,
                 verifiedViaQr = existing?.verifiedViaQr ?: false,

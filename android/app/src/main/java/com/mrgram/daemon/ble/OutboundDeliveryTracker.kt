@@ -33,6 +33,17 @@ class OutboundDeliveryTracker(
     }
 
     @Synchronized
+    fun canAttemptTarget(
+        msgId: String,
+        targetKey: String,
+        nowMs: Long,
+        backoffMs: Long,
+    ): Boolean {
+        val lastAttempt = attemptedPeers[msgId]?.get(targetKey) ?: return true
+        return nowMs - lastAttempt >= backoffMs
+    }
+
+    @Synchronized
     fun recordAttempt(msgId: String, peerNodeId: String, nowMs: Long) {
         val map = attemptedPeers.getOrPut(msgId) { HashMap() }
         map[peerNodeId] = nowMs

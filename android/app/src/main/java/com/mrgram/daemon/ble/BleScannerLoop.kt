@@ -27,6 +27,7 @@ import javax.inject.Singleton
 class BleScannerLoop @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
+    private val scanLock = Any()
     private var scanner: BluetoothLeScanner? = null
     private var activeCallback: ScanCallback? = null
     private var pruneJob: Job? = null
@@ -45,8 +46,8 @@ class BleScannerLoop @Inject constructor(
         registry: PeerRegistry,
         preferCodedPhy: Boolean = false,
         onPeerDiscovered: (NearbyPeer) -> Unit = {},
-    ): Boolean {
-        stop()
+    ): Boolean = synchronized(scanLock) {
+        stopLocked()
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
         if (adapter == null || !adapter.isEnabled) {
             Log.w(TAG, "Bluetooth adapter unavailable or disabled; skipping scan")
@@ -62,7 +63,37 @@ class BleScannerLoop @Inject constructor(
             .build()
 
         val supportsCoded = runCatching { adapter.isLeCodedPhySupported }.getOrDefault(false)
-        val useCodedScan = preferCodedPhy && supportsCoded
+        val wantCodedScan = preferCodedPhy && supportsCoded
+
+        var started = if (wantCodedScan) {
+            startScanInternal(leScanner, filter, useCodedScan = true, scope = scope, registry = registry, onPeerDiscovered = onPeerDiscovered)
+        } else {
+            false
+        }
+        if (!started) {
+            started = startScanInternal(leScanner, filter, useCodedScan = false, scope = scope, registry = registry, onPeerDiscovered = onPeerDiscovered)
+        }
+
+        if (started) {
+            pruneJob = scope.launch {
+                while (isActive) {
+                    delay(BleConstants.STALE_PRUNE_INTERVAL_MS)
+                    registry.pruneStale()
+                }
+            }
+        }
+        return started
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startScanInternal(
+        leScanner: BluetoothLeScanner,
+        filter: ScanFilter,
+        useCodedScan: Boolean,
+        scope: CoroutineScope,
+        registry: PeerRegistry,
+        onPeerDiscovered: (NearbyPeer) -> Unit,
+    ): Boolean {
         val settingsBuilder = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
         if (useCodedScan) {
@@ -72,7 +103,8 @@ class BleScannerLoop @Inject constructor(
         }
         val settings = settingsBuilder.build()
 
-        val callback = object : ScanCallback() {
+        lateinit var callback: ScanCallback
+        callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
                 val r = result ?: return
                 val device = r.device ?: return
@@ -103,12 +135,36 @@ class BleScannerLoop @Inject constructor(
             }
 
             override fun onScanFailed(errorCode: Int) {
-                isScanning = false
-                Log.w(TAG, "BLE scan failed with code=$errorCode")
+                var fallbackTo1M = false
+                synchronized(scanLock) {
+                    if (activeCallback !== callback) return
+                    activeCallback = null
+                    isScanning = false
+                    activeScanPhyMode = BlePhyMode.STANDARD_1M
+                    if (useCodedScan) {
+                        fallbackTo1M = true
+                    }
+                }
+                Log.w(TAG, "BLE scan failed with code=$errorCode (coded=$useCodedScan)")
+                if (fallbackTo1M) {
+                    runCatching { leScanner.stopScan(callback) }
+                    synchronized(scanLock) {
+                        if (scanner === leScanner && scope.isActive) {
+                            startScanInternal(
+                                leScanner = leScanner,
+                                filter = filter,
+                                useCodedScan = false,
+                                scope = scope,
+                                registry = registry,
+                                onPeerDiscovered = onPeerDiscovered,
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        val started = runCatching {
+        return runCatching {
             scanner = leScanner
             activeCallback = callback
             leScanner.startScan(listOf(filter), settings, callback)
@@ -116,24 +172,22 @@ class BleScannerLoop @Inject constructor(
             activeScanPhyMode = if (useCodedScan) BlePhyMode.CODED_LONG_RANGE else BlePhyMode.STANDARD_1M
             true
         }.onFailure { err ->
+            if (activeCallback === callback) {
+                activeCallback = null
+            }
             isScanning = false
             activeScanPhyMode = BlePhyMode.STANDARD_1M
             Log.w(TAG, "Unable to start BLE scan (coded=$useCodedScan)", err)
         }.getOrDefault(false)
-
-        if (started) {
-            pruneJob = scope.launch {
-                while (isActive) {
-                    delay(BleConstants.STALE_PRUNE_INTERVAL_MS)
-                    registry.pruneStale()
-                }
-            }
-        }
-        return started
     }
 
     @SuppressLint("MissingPermission")
-    fun stop() {
+    fun stop() = synchronized(scanLock) {
+        stopLocked()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopLocked() {
         pruneJob?.cancel()
         pruneJob = null
         val cb = activeCallback

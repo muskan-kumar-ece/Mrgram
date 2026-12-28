@@ -210,6 +210,12 @@ class Step4BridgeTest {
                         val requestLine = lines.first()
 
                         if (requestLine.startsWith("GET /api/v1/directory/lookup")) {
+                            val dirSigPayload = CryptoManager.buildDirectoryRegisterPayload(
+                                bobToken,
+                                "bob_guide",
+                                HexUtils.toHex(bobDerived.x25519Pub),
+                            )
+                            val dirSigHex = HexUtils.toHex(CryptoManager.signEd25519(bobDerived.ed25519Priv, dirSigPayload))
                             val body = JSONObject().put(
                                 "entry",
                                 JSONObject()
@@ -219,6 +225,7 @@ class Step4BridgeTest {
                                     .put("displayName", "Bob Guide")
                                     .put("ed25519Pub", HexUtils.toHex(bobDerived.ed25519Pub))
                                     .put("x25519Pub", HexUtils.toHex(bobDerived.x25519Pub))
+                                    .put("sig", dirSigHex)
                             ).toString().toByteArray(Charsets.UTF_8)
                             out.write(
                                 ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n")

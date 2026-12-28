@@ -339,11 +339,11 @@ Use this matrix during QA and before declaring any milestone complete:
 > **Instructions for Agents:** Update this table immediately when any task or step passes its exit gate. On resume or restart, read this table first to know the exact ground truth.
 
 ```yaml
-current_phase: "Step 8 Automated Hardening, Pre-Trip Sync, & LoRa Gate PASSED (TS 20/20, Android 89/89, 24M APK); Physical QA Ready via scripts/qa_step8_hardening_gate.sh"
-active_step: "Step 8 — Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa ([~] Automated Hardening Pass)"
-next_exact_task: "Audit Step 8 thoroughly and run optional physical device QA gates (scripts/qa_step7_file_voice_gate.sh and scripts/qa_step8_hardening_gate.sh) on connected ADB hardware"
+current_phase: "Step 8.1 Audited & Hardened Gate PASSED (TS 20/20, Android 91/91, 24M APK); Physical QA Ready via scripts/qa_step8_hardening_gate.sh"
+active_step: "Step 8 — Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa ([~] Audited & Hardened)"
+next_exact_task: "Run physical device QA gates (scripts/qa_step7_file_voice_gate.sh and scripts/qa_step8_hardening_gate.sh) on connected ADB hardware"
 blocking_issues: "Physical 8-hour battery soak, Coded PHY range, and USB-OTG SX1262 LoRa hardware tests require attached ADB phones"
-last_verified_gate: "Step 8 Automated Gate PASSED (2026-12-28): Server Vitest 20/20 (incl. GET /api/v1/directory/sync) + typecheck + tsc build, Android Gradle 89/89 across 26 suites (0 failures/errors/skipped, incl. Step7TransferHardeningTest, Step8ResilienceTest, Step8ViewModelsTest), app-debug.apk (24M)"
+last_verified_gate: "Step 8.1 Hardening Gate PASSED (2026-12-28): Server Vitest 20/20 + typecheck + tsc build, Android Gradle 91/91 across 26 suites (0 failures/errors/skipped, incl. Step8ResilienceTest, Step8ViewModelsTest, Step4BridgeTest), app-debug.apk (24M)"
 ```
 
 | Step | Title | Target Screens | Status | Verified Date | Notes / Commit Ref |
@@ -355,4 +355,4 @@ last_verified_gate: "Step 8 Automated Gate PASSED (2026-12-28): Server Vitest 20
 | **Step 5** | Dual-Bridge Reachability Leases & Route Trace | `S8` (5-Stage Ticks), `S11` | `[~] Automated Scenario 3 Pass` | 2026-12-26 | Commit `abdcb98` — TS 15/15 (`relay.test.ts` Scenario 3 + failover), Android 68/68 (`Step5DualBridgeTest`, `FivePhoneScenario3QaTest`, `Step5ViewModelsTest`) |
 | **Step 6** | Total Blackout DTN Store-Carry-Forward | `S4`, `S6` (DTN Stats), `S8` | `[~] Automated Scenario 4 Pass (Hardened)` | 2026-12-27 | Commits `f668f32` + `4dda1dc` — TS 17/17 (`vectors.test.ts` + `relay.test.ts`), Android 75/75 (`Step6DtnSyncTest`, `FourPhoneBlackoutScenario4QaTest`, `Step6ViewModelsTest`) |
 | **Step 7** | Wi-Fi Direct Files, Thumbnails & Opus Voice | `S8`, `S11` (Chunk Resume) | `[~] Automated 2-Phone Resume Pass (Hardened)` | 2026-12-27 | Commits `20fa99e` + `bc9db1a` — TS 19/19, Android 82/82 (`TwoPhoneFileResumeQaTest`, `Step7TransferHardeningTest`), `S7-H1..S7-H6`, `S7.1-H1..S7.1-H5` |
-| **Step 8** | Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa | `S7`, `S12` | `[~] Automated Hardening & Soak Pass` | 2026-12-28 | TS 20/20 (`GET /api/v1/directory/sync`), Android 89/89 (`Step8ResilienceTest`, `Step8ViewModelsTest`), `S8-H1..S8-H6`, `app-debug.apk` (24M) |
+| **Step 8** | Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa | `S7`, `S12` | `[~] Automated Pass (Hardened)` | 2026-12-28 | Commit `e9d05c5` + Step 8.1 hardening — TS 20/20 (`GET /api/v1/directory/sync`), Android 91/91 (`Step8ResilienceTest`, `Step8ViewModelsTest`), `S8-H1..S8-H6`, `S8.1-H1..S8.1-H5`, `app-debug.apk` (24M) |

@@ -17,6 +17,7 @@ export interface DirectoryEntry {
   displayName: string;
   ed25519Pub: string;
   x25519Pub: string;
+  sig: string;
   updatedAt: number;
 }
 
@@ -61,7 +62,7 @@ export class InMemoryDirectoryStore implements DirectoryStore {
     const boundedLimit = Math.max(1, Math.min(500, Math.floor(limit)));
     return Array.from(this.byToken.values())
       .filter((e) => e.updatedAt >= sinceSec)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .sort((a, b) => a.updatedAt - b.updatedAt || a.serverRoutingToken.localeCompare(b.serverRoutingToken))
       .slice(0, boundedLimit);
   }
 }
@@ -78,22 +79,26 @@ export class PostgresDirectoryStore implements DirectoryStore {
         display_name TEXT NOT NULL,
         ed25519_pub TEXT NOT NULL,
         x25519_pub TEXT NOT NULL,
+        sig TEXT NOT NULL DEFAULT '',
         updated_at BIGINT NOT NULL
       );
+      ALTER TABLE directory_entries ADD COLUMN IF NOT EXISTS sig TEXT NOT NULL DEFAULT '';
       CREATE INDEX IF NOT EXISTS idx_directory_handle ON directory_entries (handle);
+      CREATE INDEX IF NOT EXISTS idx_directory_updated_at ON directory_entries (updated_at);
     `);
   }
 
   async upsert(entry: DirectoryEntry): Promise<void> {
     await this.pool.query(
-      `INSERT INTO directory_entries (server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO directory_entries (server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, sig, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (server_routing_token) DO UPDATE SET
          uid = EXCLUDED.uid,
          handle = EXCLUDED.handle,
          display_name = EXCLUDED.display_name,
          ed25519_pub = EXCLUDED.ed25519_pub,
          x25519_pub = EXCLUDED.x25519_pub,
+         sig = EXCLUDED.sig,
          updated_at = EXCLUDED.updated_at`,
       [
         entry.serverRoutingToken,
@@ -102,6 +107,7 @@ export class PostgresDirectoryStore implements DirectoryStore {
         entry.displayName,
         entry.ed25519Pub,
         entry.x25519Pub,
+        entry.sig,
         entry.updatedAt,
       ],
     );
@@ -110,7 +116,7 @@ export class PostgresDirectoryStore implements DirectoryStore {
   async findByHandle(handle: string): Promise<DirectoryEntry | null> {
     const norm = handle.trim().replace(/^@+/, '').toLowerCase();
     const res = await this.pool.query(
-      `SELECT server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, updated_at
+      `SELECT server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, sig, updated_at
        FROM directory_entries WHERE handle = $1 LIMIT 1`,
       [norm],
     );
@@ -119,7 +125,7 @@ export class PostgresDirectoryStore implements DirectoryStore {
 
   async findByToken(token: string): Promise<DirectoryEntry | null> {
     const res = await this.pool.query(
-      `SELECT server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, updated_at
+      `SELECT server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, sig, updated_at
        FROM directory_entries WHERE server_routing_token = $1 LIMIT 1`,
       [token.trim().toLowerCase()],
     );
@@ -129,10 +135,10 @@ export class PostgresDirectoryStore implements DirectoryStore {
   async listSince(sinceSec: number, limit: number): Promise<DirectoryEntry[]> {
     const boundedLimit = Math.max(1, Math.min(500, Math.floor(limit)));
     const res = await this.pool.query(
-      `SELECT server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, updated_at
+      `SELECT server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, sig, updated_at
        FROM directory_entries
        WHERE updated_at >= $1
-       ORDER BY updated_at DESC
+       ORDER BY updated_at ASC, server_routing_token ASC
        LIMIT $2`,
       [Math.max(0, Math.floor(sinceSec)), boundedLimit],
     );
@@ -141,13 +147,14 @@ export class PostgresDirectoryStore implements DirectoryStore {
 
   private mapRow(row: Record<string, unknown>): DirectoryEntry {
     return {
-      serverRoutingToken: String(row.server_routing_token),
-      uid: String(row.uid),
-      handle: String(row.handle),
-      displayName: String(row.display_name),
-      ed25519Pub: String(row.ed25519_pub),
-      x25519Pub: String(row.x25519_pub),
-      updatedAt: Number(row.updated_at),
+      serverRoutingToken: String(row.server_routing_token ?? ''),
+      uid: String(row.uid ?? ''),
+      handle: row.handle != null ? String(row.handle) : '',
+      displayName: String(row.display_name ?? ''),
+      ed25519Pub: String(row.ed25519_pub ?? ''),
+      x25519Pub: String(row.x25519_pub ?? ''),
+      sig: String(row.sig ?? ''),
+      updatedAt: Number(row.updated_at ?? 0),
     };
   }
 }
@@ -162,11 +169,41 @@ interface RegisterBody {
   sig: string;
 }
 
+const SYNC_RATE_WINDOW_MS = 60_000;
+const SYNC_MAX_REQS_PER_WINDOW = 30;
+const SYNC_MAX_TRACKED_IPS = 10_000;
+
 export function registerDirectoryRoutes(
   app: FastifyInstance,
   directoryStore: DirectoryStore,
   socketManager: SocketManager,
 ): void {
+  const syncRateBuckets = new Map<string, { windowStartMs: number; count: number }>();
+
+  const allowSyncIp = (ip: string, nowMs: number): boolean => {
+    if (syncRateBuckets.size >= SYNC_MAX_TRACKED_IPS) {
+      for (const [key, bucket] of syncRateBuckets.entries()) {
+        if (nowMs - bucket.windowStartMs >= SYNC_RATE_WINDOW_MS) {
+          syncRateBuckets.delete(key);
+        }
+      }
+      if (syncRateBuckets.size >= SYNC_MAX_TRACKED_IPS) {
+        const oldestKey = syncRateBuckets.keys().next().value;
+        if (oldestKey !== undefined) syncRateBuckets.delete(oldestKey);
+      }
+    }
+    const existing = syncRateBuckets.get(ip);
+    if (!existing || nowMs - existing.windowStartMs >= SYNC_RATE_WINDOW_MS) {
+      syncRateBuckets.set(ip, { windowStartMs: nowMs, count: 1 });
+      return true;
+    }
+    if (existing.count >= SYNC_MAX_REQS_PER_WINDOW) {
+      return false;
+    }
+    existing.count += 1;
+    return true;
+  };
+
   app.get('/health', async () => ({
     ok: true,
     protocolVersion: 1,
@@ -229,6 +266,7 @@ export function registerDirectoryRoutes(
         displayName,
         ed25519Pub: bytesToHex(edPub),
         x25519Pub: bytesToHex(xPub),
+        sig: bytesToHex(sig),
         updatedAt: Math.floor(Date.now() / 1000),
       };
       await directoryStore.upsert(entry);
@@ -262,6 +300,10 @@ export function registerDirectoryRoutes(
   app.get<{ Querystring: { since?: string; limit?: string } }>(
     '/api/v1/directory/sync',
     async (req, reply) => {
+      const clientIp = req.ip || 'unknown';
+      if (!allowSyncIp(clientIp, Date.now())) {
+        return reply.code(429).send({ error: 'Directory sync rate limit exceeded (max 30 req/min)' });
+      }
       const sinceRaw = Number(req.query.since ?? 0);
       const limitRaw = Number(req.query.limit ?? 200);
       const sinceSec = Number.isFinite(sinceRaw) && sinceRaw >= 0 ? Math.floor(sinceRaw) : 0;
