@@ -1249,8 +1249,12 @@ class DirectMessageEngine @Inject constructor(
         fromPeerAddress: String,
         nowSec: Long,
     ): IncomingPacketResult.ChannelMessageReceived? {
-        // Require valid Hashcash PowStamp on all Crowd Channel broadcasts
-        if (pkt.powNonce <= 0L) return null
+        // Enforce full Hashcash PowStamp cryptographic verification on all Crowd Channel broadcasts
+        if (pkt.powNonce <= 0L ||
+            !PowStamp.verify(channelPowInput(pkt.destTag, pkt.msgId, pkt.createdAt), pkt.powNonce, CHANNEL_POW_BITS)
+        ) {
+            return null
+        }
 
         val channelKey = deriveChannelKey(topic, pkt.destTag)
         val aad = CborCodec.encodePacketAad(
@@ -1707,6 +1711,7 @@ class DirectMessageEngine @Inject constructor(
     companion object {
         const val CLOUD_PEER_ADDRESS = "CLOUD_RELAY"
         const val WIFI_DIRECT_PEER_ADDRESS = "WIFI_DIRECT"
+        const val LORA_PEER_ADDRESS = "LORA_SUB_GHZ"
         const val BRIDGE_RECEIPT_MARKER: Byte = 0xFE.toByte()
         const val MAX_TEXT_BYTES = 16 * 1024
         const val DIRECT_MSG_HOP_LIMIT = 7

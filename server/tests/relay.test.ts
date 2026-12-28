@@ -1218,4 +1218,63 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
     await connA.close();
     await connB.close();
   });
+
+  it('Step 8: serves GET /api/v1/directory/sync with since/limit filtering for Pre-Trip Offline Key Sync', async () => {
+    server = await createRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      mailboxTtlSec: 72 * 3600,
+      originBridgeTtlSec: 900,
+    });
+    const baseUrl = await server.start();
+    const alice = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(randomBytes(16)));
+    const bob = deriveIdentityFromMnemonic(entropyToBip39Mnemonic(randomBytes(16)));
+
+    const registerUser = async (node: typeof alice, handle: string, displayName: string) => {
+      const token = bytesToHex(deriveServerRoutingToken(node.ed25519Pub));
+      const payload = buildDirectoryRegisterPayload(
+        token,
+        handle,
+        bytesToHex(node.x25519Pub),
+      );
+      const sig = bytesToHex(signEd25519(node.ed25519Priv, payload));
+      const resp = await fetch(`${baseUrl}/api/v1/directory/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          uid: bytesToHex(node.uid),
+          serverRoutingToken: token,
+          handle,
+          displayName,
+          ed25519Pub: bytesToHex(node.ed25519Pub),
+          x25519Pub: bytesToHex(node.x25519Pub),
+          sig,
+        }),
+      });
+      expect(resp.status).toBe(200);
+    };
+
+    await registerUser(alice, 'alice_trek', 'Alice Trek');
+    await registerUser(bob, 'bob_peak', 'Bob Peak');
+
+    const syncAllResp = await fetch(`${baseUrl}/api/v1/directory/sync?since=0&limit=50`);
+    expect(syncAllResp.status).toBe(200);
+    const syncBody = (await syncAllResp.json()) as {
+      entries: Array<{ uid: string; handle: string; serverRoutingToken: string }>;
+      syncedAt: number;
+    };
+    expect(syncBody.entries.length).toBe(2);
+    expect(syncBody.entries.map((e) => e.handle).sort()).toEqual(['alice_trek', 'bob_peak']);
+    expect(syncBody.syncedAt).toBeGreaterThan(0);
+
+    const syncLimitResp = await fetch(`${baseUrl}/api/v1/directory/sync?since=0&limit=1`);
+    expect(syncLimitResp.status).toBe(200);
+    const limited = (await syncLimitResp.json()) as { entries: unknown[] };
+    expect(limited.entries.length).toBe(1);
+
+    const futureResp = await fetch(`${baseUrl}/api/v1/directory/sync?since=${Math.floor(Date.now() / 1000) + 3600}`);
+    expect(futureResp.status).toBe(200);
+    const futureBody = (await futureResp.json()) as { entries: unknown[] };
+    expect(futureBody.entries.length).toBe(0);
+  });
 });

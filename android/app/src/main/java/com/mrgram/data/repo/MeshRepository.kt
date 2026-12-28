@@ -1,6 +1,7 @@
 package com.mrgram.data.repo
 
 import com.mrgram.daemon.BridgePauseReason
+import com.mrgram.daemon.ble.BlePhyMode
 import com.mrgram.daemon.ble.NearbyPeer
 import com.mrgram.data.local.dao.DtnOutboxDao
 import com.mrgram.data.local.dao.GatewayDao
@@ -58,6 +59,9 @@ class MeshRepository @Inject constructor(
     private val _batteryPct = MutableStateFlow(-1)
     val batteryPct: StateFlow<Int> = _batteryPct.asStateFlow()
 
+    private val _activeBlePhyMode = MutableStateFlow(BlePhyMode.STANDARD_1M)
+    val activeBlePhyMode: StateFlow<BlePhyMode> = _activeBlePhyMode.asStateFlow()
+
     val networkBannerState: Flow<NetworkBannerState> = combine(
         _nearbyPeers,
         _bluetoothEnabled,
@@ -106,6 +110,10 @@ class MeshRepository @Inject constructor(
     fun setBridgeStatusSnapshot(reason: BridgePauseReason, batteryPct: Int) {
         _bridgePauseReason.value = reason
         _batteryPct.value = batteryPct
+    }
+
+    fun setActiveBlePhyMode(mode: BlePhyMode) {
+        _activeBlePhyMode.value = mode
     }
 
     fun observeNeighborRoutes(): Flow<List<NeighborRouteEntity>> = neighborRouteDao.observeAll()

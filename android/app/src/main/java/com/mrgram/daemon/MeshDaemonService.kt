@@ -91,6 +91,7 @@ class MeshDaemonService : Service() {
     @Inject lateinit var fileTransferDao: com.mrgram.data.local.dao.FileTransferDao
     @Inject lateinit var fileTransferManager: FileTransferManager
     @Inject lateinit var chunkPipeTransport: com.mrgram.daemon.p2p.ChunkPipeTransport
+    @Inject lateinit var loraBridgeAdapter: LoraBridgeAdapter
 
     private val peerRegistry = PeerRegistry()
     private val deliveryTracker = OutboundDeliveryTracker()
@@ -157,6 +158,7 @@ class MeshDaemonService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
+        loraBridgeAdapter.startMonitoring()
         ContextCompat.registerReceiver(
             this,
             btStateReceiver,
@@ -229,15 +231,19 @@ class MeshDaemonService : Service() {
             }
         }
 
-        // Observe BridgeConfig changes for instant Bridge Mode / quota / serverUrl reactions
+        // Observe BridgeConfig changes for instant Bridge Mode / quota / serverUrl / Coded PHY reactions
         serviceScope.launch {
             bridgeRepository.observeConfig().collectLatest { cfg ->
                 val prevUrl = latestConfig.serverUrl
+                val prevCodedPhy = latestConfig.codedPhyEnabled
                 latestConfig = cfg
                 if (configLoaded && hasValidatedInternet && prevUrl != cfg.serverUrl) {
                     connectCloudRelay(cfg)
                 }
                 if (configLoaded) {
+                    if (prevCodedPhy != cfg.codedPhyEnabled && loopsActive && isBluetoothEnabled()) {
+                        restartBleLoopsWithCurrentPhy()
+                    }
                     evaluateBridgePolicyNow()
                 }
             }
@@ -295,6 +301,18 @@ class MeshDaemonService : Service() {
                     rawBytes = raw,
                     fromPeerLabel = "Wi-Fi Direct",
                     fromPeerAddress = "WIFI_DIRECT",
+                )
+                handleEngineResult(result, gattReturnAddress = null, cameFromCloud = false)
+            }
+        }
+
+        // Process incoming optional Sub-GHz LoRa emergency/text frames
+        serviceScope.launch {
+            loraBridgeAdapter.incomingFrames.collect { raw ->
+                val result = directMessageEngine.handleIncomingFrame(
+                    rawBytes = raw,
+                    fromPeerLabel = "LoRa Sub-GHz",
+                    fromPeerAddress = DirectMessageEngine.LORA_PEER_ADDRESS,
                 )
                 handleEngineResult(result, gattReturnAddress = null, cameFromCloud = false)
             }
@@ -780,7 +798,11 @@ class MeshDaemonService : Service() {
         }
         cloudRelayClient.disconnect()
         stopRadioLoops()
-        kotlinx.coroutines.runBlocking { runCatching { chunkPipeTransport.shutdown() } }
+        loraBridgeAdapter.stopMonitoring()
+        kotlinx.coroutines.runBlocking {
+            runCatching { loraBridgeAdapter.disconnect() }
+            runCatching { chunkPipeTransport.shutdown() }
+        }
         flushSignal.close()
         meshRepository.setCloudConnected(false)
         meshRepository.setMeshRunning(false)
@@ -872,7 +894,9 @@ class MeshDaemonService : Service() {
                     ephemeralNodeId = peerRegistry.currentEphemeralNodeId(),
                     isBridge = policy.canAdvertiseBeacon,
                     bridgeHopCount = 0,
+                    preferCodedPhy = latestConfig.codedPhyEnabled,
                 )
+                meshRepository.setActiveBlePhyMode(advertiserLoop.activePhyMode)
             }
             if (policy.canAdvertiseBeacon) {
                 serviceScope.launch { emitGwBeaconIfEligible() }
@@ -1002,22 +1026,49 @@ class MeshDaemonService : Service() {
         gattTransport.sendPacket(peer.bluetoothAddress, receipt.wireBytes)
     }
 
+    private fun restartBleLoopsWithCurrentPhy() {
+        if (!loopsActive || !isBluetoothEnabled()) return
+        val useCoded = latestConfig.codedPhyEnabled
+        advertiserLoop.start(
+            ephemeralNodeId = peerRegistry.currentEphemeralNodeId(),
+            isBridge = lastBridgeAdvertising,
+            preferCodedPhy = useCoded,
+        )
+        scannerLoop.start(serviceScope, peerRegistry, preferCodedPhy = useCoded) { peer ->
+            requestFlush()
+            scheduleDtnSyncWithPeer(peer)
+            schedulePendingFileResumeOnPeer()
+        }
+        meshRepository.setActiveBlePhyMode(advertiserLoop.activePhyMode)
+    }
+
     private fun startRadioLoopsIfAllowed() {
         if (loopsActive || !permissionChecker.snapshot().canEnterMesh || !isBluetoothEnabled()) return
         loopsActive = true
         gattTransport.startServer()
-        advertiserLoop.start(peerRegistry.currentEphemeralNodeId(), isBridge = lastBridgeAdvertising)
+        val useCoded = latestConfig.codedPhyEnabled
+        advertiserLoop.start(
+            ephemeralNodeId = peerRegistry.currentEphemeralNodeId(),
+            isBridge = lastBridgeAdvertising,
+            preferCodedPhy = useCoded,
+        )
+        meshRepository.setActiveBlePhyMode(advertiserLoop.activePhyMode)
         rotateJob?.cancel()
         rotateJob = serviceScope.launch {
             while (isActive) {
                 delay(BleConstants.NODE_ID_ROTATE_INTERVAL_MS)
                 if (loopsActive && isBluetoothEnabled()) {
-                    advertiserLoop.start(peerRegistry.currentEphemeralNodeId(), isBridge = lastBridgeAdvertising)
+                    advertiserLoop.start(
+                        ephemeralNodeId = peerRegistry.currentEphemeralNodeId(),
+                        isBridge = lastBridgeAdvertising,
+                        preferCodedPhy = latestConfig.codedPhyEnabled,
+                    )
+                    meshRepository.setActiveBlePhyMode(advertiserLoop.activePhyMode)
                     evaluateBridgePolicyNow()
                 }
             }
         }
-        scannerLoop.start(serviceScope, peerRegistry) { peer ->
+        scannerLoop.start(serviceScope, peerRegistry, preferCodedPhy = useCoded) { peer ->
             requestFlush()
             scheduleDtnSyncWithPeer(peer)
             schedulePendingFileResumeOnPeer()
@@ -1124,14 +1175,16 @@ class MeshDaemonService : Service() {
                     }
                     continue
                 }
-                if (!cloudReady && !isChannel && !item.isRelayForward &&
+                val loraSent = !cloudReady && !isChannel &&
+                    tryLoraBackupRelay(item.wireBytes, item.msgId, item.packetType, nowSec)
+                if (!loraSent && !cloudReady && !isChannel && !item.isRelayForward &&
                     (item.packetType == PacketType.MSG || item.packetType == PacketType.SOS_FLARE)
                 ) {
                     if (dtnSyncLoop.parkLocalBundle(item.wireBytes, nowSec = nowSec) && item.packetType == PacketType.MSG) {
                         directMessageEngine.recordDtnParkedTrace(item.msgId, nowSec = nowSec)
                     }
                 }
-                if (item.retriesRemaining > 0 && (item.packetType == PacketType.SOS_FLARE || item.forceFlood)) {
+                if (!loraSent && item.retriesRemaining > 0 && (item.packetType == PacketType.SOS_FLARE || item.forceFlood)) {
                     deferredRetries.add(item.copy(retriesRemaining = item.retriesRemaining - 1))
                 }
                 continue
@@ -1156,14 +1209,16 @@ class MeshDaemonService : Service() {
                     }
                     continue
                 }
-                if (!cloudReady && !isChannel && !item.isRelayForward &&
+                val loraSent = !cloudReady && !isChannel &&
+                    tryLoraBackupRelay(item.wireBytes, item.msgId, item.packetType, nowSec)
+                if (!loraSent && !cloudReady && !isChannel && !item.isRelayForward &&
                     (item.packetType == PacketType.MSG || item.packetType == PacketType.SOS_FLARE)
                 ) {
                     if (dtnSyncLoop.parkLocalBundle(item.wireBytes, nowSec = nowSec) && item.packetType == PacketType.MSG) {
                         directMessageEngine.recordDtnParkedTrace(item.msgId, nowSec = nowSec)
                     }
                 }
-                if (item.retriesRemaining > 0 && (item.packetType == PacketType.SOS_FLARE || item.forceFlood)) {
+                if (!loraSent && item.retriesRemaining > 0 && (item.packetType == PacketType.SOS_FLARE || item.forceFlood)) {
                     deferredRetries.add(item.copy(retriesRemaining = item.retriesRemaining - 1))
                 }
                 continue
@@ -1206,6 +1261,20 @@ class MeshDaemonService : Service() {
         deferredRetries.forEach { outboundRouterLoop.enqueue(it) }
     }
 
+    private suspend fun tryLoraBackupRelay(
+        wireBytes: ByteArray,
+        msgId: String,
+        packetType: PacketType,
+        nowSec: Long,
+    ): Boolean {
+        if (!loraBridgeAdapter.isConnected() || wireBytes.size > loraBridgeAdapter.maxPayloadBytes()) return false
+        val ok = loraBridgeAdapter.sendPacket(wireBytes)
+        if (ok && packetType == PacketType.MSG) {
+            directMessageEngine.markRelayed(msgId, "LoRa Sub-GHz", nowSec)
+        }
+        return ok
+    }
+
     private suspend fun flushPendingOutboundRetries() {
         val peers = peerRegistry.snapshotSortedBySignal()
         val cloudReady = cloudRelayClient.isAuthenticated.value
@@ -1234,7 +1303,9 @@ class MeshDaemonService : Service() {
             }
 
             if (peers.isEmpty() || !isBluetoothEnabled()) {
-                if (!cloudReady && dtnSyncLoop.parkLocalBundle(frame.wireBytes, nowSec = nowSec)) {
+                val loraSent = !cloudReady &&
+                    tryLoraBackupRelay(frame.wireBytes, msg.msgId, frame.packetType, nowSec)
+                if (!loraSent && !cloudReady && dtnSyncLoop.parkLocalBundle(frame.wireBytes, nowSec = nowSec)) {
                     directMessageEngine.recordDtnParkedTrace(msg.msgId, nowSec = nowSec)
                 }
                 continue

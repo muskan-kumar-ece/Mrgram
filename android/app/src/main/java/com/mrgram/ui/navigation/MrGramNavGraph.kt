@@ -10,12 +10,12 @@ import androidx.navigation.navArgument
 import com.mrgram.ui.screens.MainShellScreen
 import com.mrgram.ui.screens.S10SosFlareScreen
 import com.mrgram.ui.screens.S11RouteTraceSheet
+import com.mrgram.ui.screens.S12LoraSetupSheet
 import com.mrgram.ui.screens.S1WelcomeScreen
 import com.mrgram.ui.screens.S2PermissionsScreen
 import com.mrgram.ui.screens.S3PresetScreen
 import com.mrgram.ui.screens.S8ConversationScreen
 import com.mrgram.ui.screens.S9QrContactScreen
-import com.mrgram.ui.screens.StepPlaceholderScreen
 
 sealed class DeepLinkTarget {
     data object Sos : DeepLinkTarget()
@@ -152,9 +152,7 @@ fun MrGramNavGraph(
         }
 
         composable(Routes.S12_LORA) {
-            StepPlaceholderScreen(
-                title = "LoRa Hardware Setup (S12)",
-                subtitle = "Optional USB-OTG / BLE SX1262 LoRa transceiver setup is implemented in Step 8.",
+            S12LoraSetupSheet(
                 onBack = { navController.popBackStack() },
             )
         }

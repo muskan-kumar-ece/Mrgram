@@ -35,8 +35,17 @@ class BleScannerLoop @Inject constructor(
     var isScanning: Boolean = false
         private set
 
+    @Volatile
+    var activeScanPhyMode: BlePhyMode = BlePhyMode.STANDARD_1M
+        private set
+
     @SuppressLint("MissingPermission")
-    fun start(scope: CoroutineScope, registry: PeerRegistry, onPeerDiscovered: (NearbyPeer) -> Unit = {}): Boolean {
+    fun start(
+        scope: CoroutineScope,
+        registry: PeerRegistry,
+        preferCodedPhy: Boolean = false,
+        onPeerDiscovered: (NearbyPeer) -> Unit = {},
+    ): Boolean {
         stop()
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
         if (adapter == null || !adapter.isEnabled) {
@@ -52,9 +61,16 @@ class BleScannerLoop @Inject constructor(
             .setServiceUuid(ParcelUuid(BleConstants.MRGRAM_SERVICE_UUID))
             .build()
 
-        val settings = ScanSettings.Builder()
+        val supportsCoded = runCatching { adapter.isLeCodedPhySupported }.getOrDefault(false)
+        val useCodedScan = preferCodedPhy && supportsCoded
+        val settingsBuilder = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
-            .build()
+        if (useCodedScan) {
+            settingsBuilder
+                .setLegacy(false)
+                .setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
+        }
+        val settings = settingsBuilder.build()
 
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
@@ -97,10 +113,12 @@ class BleScannerLoop @Inject constructor(
             activeCallback = callback
             leScanner.startScan(listOf(filter), settings, callback)
             isScanning = true
+            activeScanPhyMode = if (useCodedScan) BlePhyMode.CODED_LONG_RANGE else BlePhyMode.STANDARD_1M
             true
         }.onFailure { err ->
             isScanning = false
-            Log.w(TAG, "Unable to start BLE scan", err)
+            activeScanPhyMode = BlePhyMode.STANDARD_1M
+            Log.w(TAG, "Unable to start BLE scan (coded=$useCodedScan)", err)
         }.getOrDefault(false)
 
         if (started) {
@@ -123,6 +141,7 @@ class BleScannerLoop @Inject constructor(
         activeCallback = null
         scanner = null
         isScanning = false
+        activeScanPhyMode = BlePhyMode.STANDARD_1M
         if (cb != null && sc != null) {
             runCatching { sc.stopScan(cb) }
         }

@@ -79,8 +79,18 @@ class S7ViewModel @Inject constructor(
     private val _directoryNotice = MutableStateFlow<String?>(null)
     val directoryNotice: StateFlow<String?> = _directoryNotice.asStateFlow()
 
+    private val _preTripSyncNotice = MutableStateFlow<String?>(null)
+    val preTripSyncNotice: StateFlow<String?> = _preTripSyncNotice.asStateFlow()
+
+    private val _isPreTripSyncing = MutableStateFlow(false)
+    val isPreTripSyncing: StateFlow<Boolean> = _isPreTripSyncing.asStateFlow()
+
     private val _serverUrlNotice = MutableStateFlow<String?>(null)
     val serverUrlNotice: StateFlow<String?> = _serverUrlNotice.asStateFlow()
+
+    val activeBlePhyMode: StateFlow<com.mrgram.daemon.ble.BlePhyMode> = meshRepository.activeBlePhyMode
+    val cachedContactsCount: StateFlow<Int> = directoryRepository.observeContactCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     fun revealBackupPhrase() {
         viewModelScope.launch {
@@ -128,6 +138,26 @@ class S7ViewModel @Inject constructor(
         }
     }
 
+    fun triggerPreTripOfflineSync() {
+        if (_isPreTripSyncing.value) return
+        viewModelScope.launch {
+            _isPreTripSyncing.value = true
+            _preTripSyncNotice.value = "Syncing directory keys…"
+            directoryRepository.preTripOfflineSync()
+                .onSuccess { summary ->
+                    _preTripSyncNotice.value = if (summary.totalSynced == 0) {
+                        "Directory up to date (0 new keys)"
+                    } else {
+                        "Synced ${summary.totalSynced} contact keys (${summary.newlyAdded} new) for offline E2EE"
+                    }
+                }
+                .onFailure { err ->
+                    _preTripSyncNotice.value = err.message ?: "Pre-Trip Sync requires Cloud Relay connectivity"
+                }
+            _isPreTripSyncing.value = false
+        }
+    }
+
     fun clearDtnCache() {
         viewModelScope.launch { meshRepository.clearDtnCache() }
     }
@@ -144,6 +174,10 @@ fun S7SettingsScreen(
     val cloudOn by viewModel.cloudConnected.collectAsState()
     val mnemonic by viewModel.backupMnemonic.collectAsState()
     val dirNotice by viewModel.directoryNotice.collectAsState()
+    val syncNotice by viewModel.preTripSyncNotice.collectAsState()
+    val isSyncing by viewModel.isPreTripSyncing.collectAsState()
+    val activePhy by viewModel.activeBlePhyMode.collectAsState()
+    val cachedContacts by viewModel.cachedContactsCount.collectAsState()
     val urlNotice by viewModel.serverUrlNotice.collectAsState()
     val ext = MrGramTheme.colors
     val context = LocalContext.current
@@ -272,7 +306,7 @@ fun S7SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("BLE 5.0 Coded PHY (Long Range)", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            if (codedPhySupported) "Supported on this device" else "Hardware unsupported — using standard 1M PHY",
+                            if (codedPhySupported) "Active: ${activePhy.label}" else "Hardware unsupported — using standard 1M PHY",
                             style = MaterialTheme.typography.bodySmall,
                             color = ext.muted,
                         )
@@ -294,7 +328,7 @@ fun S7SettingsScreen(
             }
         }
 
-        // Utilities (Step 8 hooks visibly marked)
+        // Utilities (Step 8 Pre-Trip Sync & LoRa S12)
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = ext.card),
@@ -302,8 +336,23 @@ fun S7SettingsScreen(
             shape = RoundedCornerShape(14.dp),
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { /* Wired in Step 8 */ }, enabled = false, modifier = Modifier.fillMaxWidth()) {
-                    Text("Pre-Trip Offline Sync (Step 8)")
+                Text(
+                    "Pre-Trip Offline Sync ($cachedContacts cached contacts)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Button(
+                    onClick = viewModel::triggerPreTripOfflineSync,
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (isSyncing) "Syncing Keys…" else "Pre-Trip Offline Sync")
+                }
+                syncNotice?.let { msg ->
+                    val isErr = msg.contains("failed", ignoreCase = true) ||
+                        msg.contains("requires", ignoreCase = true) ||
+                        msg.contains("unable", ignoreCase = true)
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = if (isErr) ext.warning else ext.success)
                 }
                 OutlinedButton(onClick = onOpenLoraSetup, modifier = Modifier.fillMaxWidth()) {
                     Text("External LoRa Transceiver (S12)")

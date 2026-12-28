@@ -282,6 +282,43 @@ class CloudRelayClient @Inject constructor(
             }
         }
 
+    suspend fun syncDirectory(
+        serverUrl: String,
+        sinceSec: Long = 0L,
+        limit: Int = 200,
+    ): Result<Pair<List<DirectoryProfile>, Long>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val base = normalizeBaseUrl(serverUrl)
+                val safeSince = sinceSec.coerceAtLeast(0L)
+                val safeLimit = limit.coerceIn(1, 500)
+                val conn = (URL("$base/api/v1/directory/sync?since=$safeSince&limit=$safeLimit").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                }
+                try {
+                    val code = conn.responseCode
+                    val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
+                    if (code !in 200..299) {
+                        val err = runCatching { JSONObject(raw).optString("error") }.getOrNull()
+                        error(err?.takeIf { it.isNotBlank() } ?: "Directory sync failed ($code)")
+                    }
+                    val root = JSONObject(raw)
+                    val arr = root.optJSONArray("entries") ?: org.json.JSONArray()
+                    val list = ArrayList<DirectoryProfile>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        list.add(parseDirectoryProfile(arr.getJSONObject(i)))
+                    }
+                    val syncedAt = root.optLong("syncedAt", System.currentTimeMillis() / 1000L)
+                    list.toList() to syncedAt
+                } finally {
+                    conn.disconnect()
+                }
+            }
+        }
+
     private fun openWebSocket(baseHttpUrl: String) {
         val wsUrl = toWebSocketUrl(baseHttpUrl)
         lateinit var client: Rfc6455WebSocket

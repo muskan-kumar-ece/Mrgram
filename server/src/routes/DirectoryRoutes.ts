@@ -25,6 +25,7 @@ export interface DirectoryStore {
   upsert(entry: DirectoryEntry): Promise<void>;
   findByHandle(handle: string): Promise<DirectoryEntry | null>;
   findByToken(token: string): Promise<DirectoryEntry | null>;
+  listSince(sinceSec: number, limit: number): Promise<DirectoryEntry[]>;
 }
 
 export class InMemoryDirectoryStore implements DirectoryStore {
@@ -54,6 +55,14 @@ export class InMemoryDirectoryStore implements DirectoryStore {
 
   async findByToken(token: string): Promise<DirectoryEntry | null> {
     return this.byToken.get(token.trim().toLowerCase()) ?? null;
+  }
+
+  async listSince(sinceSec: number, limit: number): Promise<DirectoryEntry[]> {
+    const boundedLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    return Array.from(this.byToken.values())
+      .filter((e) => e.updatedAt >= sinceSec)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, boundedLimit);
   }
 }
 
@@ -115,6 +124,19 @@ export class PostgresDirectoryStore implements DirectoryStore {
       [token.trim().toLowerCase()],
     );
     return res.rows[0] ? this.mapRow(res.rows[0]) : null;
+  }
+
+  async listSince(sinceSec: number, limit: number): Promise<DirectoryEntry[]> {
+    const boundedLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const res = await this.pool.query(
+      `SELECT server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, updated_at
+       FROM directory_entries
+       WHERE updated_at >= $1
+       ORDER BY updated_at DESC
+       LIMIT $2`,
+      [Math.max(0, Math.floor(sinceSec)), boundedLimit],
+    );
+    return res.rows.map((row) => this.mapRow(row));
   }
 
   private mapRow(row: Record<string, unknown>): DirectoryEntry {
@@ -234,6 +256,21 @@ export function registerDirectoryRoutes(
         return reply.code(404).send({ error: 'User not found in directory' });
       }
       return reply.code(200).send({ entry: found });
+    },
+  );
+
+  app.get<{ Querystring: { since?: string; limit?: string } }>(
+    '/api/v1/directory/sync',
+    async (req, reply) => {
+      const sinceRaw = Number(req.query.since ?? 0);
+      const limitRaw = Number(req.query.limit ?? 200);
+      const sinceSec = Number.isFinite(sinceRaw) && sinceRaw >= 0 ? Math.floor(sinceRaw) : 0;
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(500, Math.floor(limitRaw)) : 200;
+      const entries = await directoryStore.listSince(sinceSec, limit);
+      return reply.code(200).send({
+        entries,
+        syncedAt: Math.floor(Date.now() / 1000),
+      });
     },
   );
 }
