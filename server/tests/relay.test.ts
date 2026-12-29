@@ -1292,9 +1292,27 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
     await server.directoryStore.upsert(oldEntry);
     const ascResp = await fetch(`${baseUrl}/api/v1/directory/sync?since=0&limit=1`);
     expect(ascResp.status).toBe(200);
-    const ascBody = (await ascResp.json()) as { entries: Array<{ handle: string; updatedAt: number }> };
+    const ascBody = (await ascResp.json()) as {
+      entries: Array<{ handle: string; updatedAt: number; serverRoutingToken: string }>;
+    };
     expect(ascBody.entries.length).toBe(1);
     expect(ascBody.entries[0]!.handle).toBe('oldest_user');
+
+    // Same-second tie-breaker: insert a second user at updatedAt=100 and advance via afterToken
+    await server.directoryStore.upsert({
+      ...syncBody.entries[0]!,
+      serverRoutingToken: '01'.repeat(16),
+      uid: '01'.repeat(16),
+      handle: 'second_oldest',
+      updatedAt: 100,
+    });
+    const page2Resp = await fetch(
+      `${baseUrl}/api/v1/directory/sync?since=100&afterToken=${'00'.repeat(16)}&limit=1`,
+    );
+    expect(page2Resp.status).toBe(200);
+    const page2Body = (await page2Resp.json()) as { entries: Array<{ handle: string }> };
+    expect(page2Body.entries.length).toBe(1);
+    expect(page2Body.entries[0]!.handle).toBe('second_oldest');
 
     const futureResp = await fetch(`${baseUrl}/api/v1/directory/sync?since=${Math.floor(Date.now() / 1000) + 3600}`);
     expect(futureResp.status).toBe(200);
@@ -1317,5 +1335,14 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
     const readyBody = (await readyResp.json()) as { ready: boolean; protocolVersion: number };
     expect(readyBody.ready).toBe(true);
     expect(readyBody.protocolVersion).toBe(1);
+
+    // Simulated leaseStore ping failure causes /ready to fail fast with HTTP 503
+    const origPing = server.leaseStore.ping.bind(server.leaseStore);
+    server.leaseStore.ping = async () => false;
+    const degradedResp = await fetch(`${baseUrl}/ready`);
+    expect(degradedResp.status).toBe(503);
+    const degradedBody = (await degradedResp.json()) as { ready: boolean };
+    expect(degradedBody.ready).toBe(false);
+    server.leaseStore.ping = origPing;
   });
 });

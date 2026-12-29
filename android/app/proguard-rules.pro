@@ -22,8 +22,9 @@
 -keep class com.google.zxing.** { *; }
 -keep class androidx.camera.** { *; }
 
-# Kotlin Metadata & Coroutines
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+# Kotlin Metadata, Coroutines, & Readable Release Stack Traces
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
+-renamesourcefileattribute SourceFile
 -keep class kotlin.Metadata { *; }
 -dontwarn sun.misc.Unsafe
 -dontwarn java.lang.invoke.StringConcatFactory

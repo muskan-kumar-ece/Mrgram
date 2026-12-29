@@ -26,7 +26,7 @@ export interface DirectoryStore {
   upsert(entry: DirectoryEntry): Promise<void>;
   findByHandle(handle: string): Promise<DirectoryEntry | null>;
   findByToken(token: string): Promise<DirectoryEntry | null>;
-  listSince(sinceSec: number, limit: number): Promise<DirectoryEntry[]>;
+  listSince(sinceSec: number, limit: number, afterToken?: string): Promise<DirectoryEntry[]>;
 }
 
 export class InMemoryDirectoryStore implements DirectoryStore {
@@ -58,11 +58,20 @@ export class InMemoryDirectoryStore implements DirectoryStore {
     return this.byToken.get(token.trim().toLowerCase()) ?? null;
   }
 
-  async listSince(sinceSec: number, limit: number): Promise<DirectoryEntry[]> {
+  async listSince(sinceSec: number, limit: number, afterToken?: string): Promise<DirectoryEntry[]> {
     const boundedLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const normAfter = afterToken?.trim().toLowerCase() ?? '';
     return Array.from(this.byToken.values())
-      .filter((e) => e.updatedAt >= sinceSec)
-      .sort((a, b) => a.updatedAt - b.updatedAt || a.serverRoutingToken.localeCompare(b.serverRoutingToken))
+      .filter((e) =>
+        normAfter
+          ? e.updatedAt > sinceSec || (e.updatedAt === sinceSec && e.serverRoutingToken > normAfter)
+          : e.updatedAt >= sinceSec,
+      )
+      .sort(
+        (a, b) =>
+          a.updatedAt - b.updatedAt ||
+          (a.serverRoutingToken < b.serverRoutingToken ? -1 : a.serverRoutingToken > b.serverRoutingToken ? 1 : 0),
+      )
       .slice(0, boundedLimit);
   }
 }
@@ -132,16 +141,27 @@ export class PostgresDirectoryStore implements DirectoryStore {
     return res.rows[0] ? this.mapRow(res.rows[0]) : null;
   }
 
-  async listSince(sinceSec: number, limit: number): Promise<DirectoryEntry[]> {
+  async listSince(sinceSec: number, limit: number, afterToken?: string): Promise<DirectoryEntry[]> {
     const boundedLimit = Math.max(1, Math.min(500, Math.floor(limit)));
-    const res = await this.pool.query(
-      `SELECT server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, sig, updated_at
-       FROM directory_entries
-       WHERE updated_at >= $1
-       ORDER BY updated_at ASC, server_routing_token ASC
-       LIMIT $2`,
-      [Math.max(0, Math.floor(sinceSec)), boundedLimit],
-    );
+    const safeSince = Math.max(0, Math.floor(sinceSec));
+    const normAfter = afterToken?.trim().toLowerCase() ?? '';
+    const res = normAfter
+      ? await this.pool.query(
+          `SELECT server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, sig, updated_at
+           FROM directory_entries
+           WHERE (updated_at > $1 OR (updated_at = $1 AND server_routing_token > $2))
+           ORDER BY updated_at ASC, server_routing_token ASC
+           LIMIT $3`,
+          [safeSince, normAfter, boundedLimit],
+        )
+      : await this.pool.query(
+          `SELECT server_routing_token, uid, handle, display_name, ed25519_pub, x25519_pub, sig, updated_at
+           FROM directory_entries
+           WHERE updated_at >= $1
+           ORDER BY updated_at ASC, server_routing_token ASC
+           LIMIT $2`,
+          [safeSince, boundedLimit],
+        );
     return res.rows.map((row) => this.mapRow(row));
   }
 
@@ -297,7 +317,7 @@ export function registerDirectoryRoutes(
     },
   );
 
-  app.get<{ Querystring: { since?: string; limit?: string } }>(
+  app.get<{ Querystring: { since?: string; limit?: string; afterToken?: string } }>(
     '/api/v1/directory/sync',
     async (req, reply) => {
       const clientIp = req.ip || 'unknown';
@@ -308,7 +328,9 @@ export function registerDirectoryRoutes(
       const limitRaw = Number(req.query.limit ?? 200);
       const sinceSec = Number.isFinite(sinceRaw) && sinceRaw >= 0 ? Math.floor(sinceRaw) : 0;
       const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(500, Math.floor(limitRaw)) : 200;
-      const entries = await directoryStore.listSince(sinceSec, limit);
+      const rawAfter = typeof req.query.afterToken === 'string' ? req.query.afterToken.trim().toLowerCase() : '';
+      const afterToken = /^[a-f0-9]{1,64}$/.test(rawAfter) ? rawAfter : undefined;
+      const entries = await directoryStore.listSince(sinceSec, limit, afterToken);
       return reply.code(200).send({
         entries,
         syncedAt: Math.floor(Date.now() / 1000),

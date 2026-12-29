@@ -375,4 +375,91 @@ class Step9AirGapAndReleaseTest {
         rawDb.close()
         dbFile.delete()
     }
+
+    @Test
+    fun `S9_1 duplicate Air-Gap QR returns AlreadyCarried with zero fake neighbor routes and rejects hijacked register handle`() = runTest(testDispatcher) {
+        val idAlice = IdentityRepository(dbAlice.identityDao(), FakeVault()).apply {
+            createIdentity("Alice", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { 0x11 }), nowEpochSec = 100L)
+        }
+        val idCourier = IdentityRepository(dbCourier.identityDao(), FakeVault()).apply {
+            createIdentity("Courier", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { 0x22 }), nowEpochSec = 100L)
+        }
+        val idBob = IdentityRepository(dbBob.identityDao(), FakeVault()).apply {
+            createIdentity("Bob", mnemonic = MnemonicHelper.entropyToMnemonic(ByteArray(16) { 0x33 }), nowEpochSec = 100L)
+        }
+
+        val noopCtrl = object : DaemonController {
+            override fun ensureMeshRunning() {}
+            override fun isRunning() = true
+        }
+        val engineAlice = DirectMessageEngine(dbAlice.identityDao(), dbAlice.contactDao(), dbAlice.messageDao(), dbAlice.seenPacketDao(), dbAlice.neighborRouteDao())
+        val engineCourier = DirectMessageEngine(dbCourier.identityDao(), dbCourier.contactDao(), dbCourier.messageDao(), dbCourier.seenPacketDao(), dbCourier.neighborRouteDao())
+        val meshAlice = MeshRepository(dbAlice.neighborRouteDao(), dbAlice.gatewayDao(), dbAlice.dtnOutboxDao())
+        val meshCourier = MeshRepository(dbCourier.neighborRouteDao(), dbCourier.gatewayDao(), dbCourier.dtnOutboxDao())
+        val dtnCourier = DtnSyncLoop(dbCourier.dtnOutboxDao())
+
+        val chatAlice = ChatRepository(dbAlice.contactDao(), dbAlice.messageDao(), idAlice, engineAlice, noopCtrl, meshAlice)
+        val chatCourier = ChatRepository(dbCourier.contactDao(), dbCourier.messageDao(), idCourier, engineCourier, noopCtrl, meshCourier, null, null, null, dtnCourier)
+
+        val bobContact = (chatAlice.pairFromQrUri(idBob.buildSignedQrUri(), 100L) as QrPairResult.Success).contact
+        val msgId = chatAlice.sendDirectText(bobContact.userId, "Air-Gap route safety check")
+        val qrUri = chatAlice.exportAirGapQrUri(msgId).getOrThrow()
+
+        // First courier scan parks bundle; immediate camera frame rescan returns AlreadyCarried (not error!)
+        val firstRes = chatCourier.ingestAirGapPacketUri(qrUri)
+        assertTrue(firstRes is AirGapIngestResult.ParkedForRelay)
+        val secondRes = chatCourier.ingestAirGapPacketUri(qrUri)
+        assertTrue("Rescanning valid carried QR must return AlreadyCarried ($secondRes)", secondRes is AirGapIngestResult.AlreadyCarried)
+
+        // Neighbor routes on courier must never contain a bogus AIR_GAP_QR MAC address
+        val courierRoutes = dbCourier.neighborRouteDao().observeAll().first()
+        assertFalse(courierRoutes.any { it.nextHopPeerId == DirectMessageEngine.AIR_GAP_PEER_ADDRESS })
+
+        // Hijacked server response substituting another handle must be rejected without modifying IdentityEntity
+        val aliceEnt = idAlice.getIdentity()!!
+        val hijackedBody = JSONObject().put(
+            "entry",
+            JSONObject()
+                .put("uid", aliceEnt.uid)
+                .put("serverRoutingToken", HexUtils.toHex(CryptoManager.deriveServerRoutingToken(HexUtils.fromHex(aliceEnt.ed25519Pub))))
+                .put("handle", "admin_hijacked")
+                .put("displayName", "Alice")
+                .put("ed25519Pub", aliceEnt.ed25519Pub)
+                .put("x25519Pub", aliceEnt.x25519Pub)
+                .put("sig", "00".repeat(64))
+        ).toString().toByteArray(Charsets.UTF_8)
+
+        val sockSrv = ServerSocket(0)
+        val srvThread = thread(isDaemon = true) {
+            runCatching {
+                sockSrv.accept().use { sock ->
+                    val reader = sock.getInputStream().bufferedReader(Charsets.UTF_8)
+                    var len = 0
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.startsWith("Content-Length:", ignoreCase = true)) len = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                        if (line.isEmpty()) break
+                    }
+                    if (len > 0) reader.read(CharArray(len))
+                    val hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${hijackedBody.size}\r\nConnection: close\r\n\r\n"
+                    sock.getOutputStream().use { out ->
+                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                        out.write(hijackedBody)
+                        out.flush()
+                    }
+                }
+            }
+        }
+        try {
+            val bridgeAlice = BridgeRepository(dbAlice.bridgeConfigDao())
+            bridgeAlice.saveServerUrl("http://127.0.0.1:${sockSrv.localPort}").getOrThrow()
+            val dirAlice = DirectoryRepository(CloudRelayClient(idAlice), bridgeAlice, idAlice, dbAlice.contactDao())
+            val hijackRes = dirAlice.registerMyHandle("alice_intended")
+            assertTrue("Mismatched handle from compromised relay must fail", hijackRes.isFailure)
+            assertEquals(null, idAlice.getIdentity()?.handle)
+        } finally {
+            runCatching { sockSrv.close() }
+            srvThread.join(1000L)
+        }
+    }
 }

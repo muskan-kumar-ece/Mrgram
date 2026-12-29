@@ -24,6 +24,7 @@ sealed class AirGapIngestResult {
     data class DeliveredToMe(val chatId: String, val senderName: String) : AirGapIngestResult()
     data class ChannelDelivered(val topic: String) : AirGapIngestResult()
     data class ParkedForRelay(val msgId: String, val newlyParked: Boolean) : AirGapIngestResult()
+    data class AlreadyCarried(val msgId: String) : AirGapIngestResult()
     data class Rejected(val reason: String) : AirGapIngestResult()
 }
 
@@ -302,19 +303,19 @@ class ChatRepository @Inject constructor(
         if (pkt.expiresAt < nowSec) {
             return AirGapIngestResult.Rejected("Air-Gap QR bundle has expired.")
         }
-
+        val msgIdHex = HexUtils.toHex(pkt.msgId)
         return when (
             val res = directMessageEngine.handleIncomingFrame(
                 rawBytes = wireBytes,
                 fromPeerLabel = "Air-Gap QR",
-                fromPeerAddress = AIR_GAP_PEER_ADDRESS,
+                fromPeerAddress = DirectMessageEngine.AIR_GAP_PEER_ADDRESS,
                 nowSec = nowSec,
             )
         ) {
             is com.mrgram.daemon.IncomingPacketResult.MessageReceived -> {
                 daemonController.enqueueRoutedFrame(
                     com.mrgram.daemon.OutboundFrame(
-                        msgId = HexUtils.toHex(pkt.msgId),
+                        msgId = msgIdHex,
                         packetId = HexUtils.toHex(res.ackPacket.packetId),
                         wireBytes = res.ackWireBytes,
                         priority = res.ackPacket.priority,
@@ -333,20 +334,32 @@ class ChatRepository @Inject constructor(
                     rawBytes = res.rawBytes,
                     nowSec = nowSec,
                 ) ?: false
-                daemonController.ensureMeshRunning()
+                daemonController.notifyOutboundQueued(msgIdHex)
                 AirGapIngestResult.ParkedForRelay(HexUtils.toHex(res.packet.msgId), parked)
             }
             is com.mrgram.daemon.IncomingPacketResult.SosReceived -> {
                 val parked = dtnSyncLoop?.storeIncomingBundle(wireBytes, nowSec = nowSec) ?: false
-                daemonController.ensureMeshRunning()
-                AirGapIngestResult.ParkedForRelay(HexUtils.toHex(pkt.msgId), parked)
+                daemonController.notifyOutboundQueued(msgIdHex)
+                AirGapIngestResult.ParkedForRelay(msgIdHex, parked)
             }
             is com.mrgram.daemon.IncomingPacketResult.Forward -> {
                 val parked = dtnSyncLoop?.storeIncomingBundle(res.directive.wireBytes, nowSec = nowSec) ?: false
-                daemonController.ensureMeshRunning()
-                AirGapIngestResult.ParkedForRelay(HexUtils.toHex(pkt.msgId), parked)
+                daemonController.notifyOutboundQueued(msgIdHex)
+                AirGapIngestResult.ParkedForRelay(msgIdHex, parked)
             }
-            else -> AirGapIngestResult.Rejected("Air-Gap bundle already seen or invalid.")
+            else -> {
+                val validPow = pkt.powNonce == 0L || com.mrgram.core.crypto.PowStamp.verify(
+                    DirectMessageEngine.channelPowInput(pkt.destTag, pkt.msgId, pkt.createdAt),
+                    pkt.powNonce,
+                    DirectMessageEngine.CHANNEL_POW_BITS,
+                )
+                if (validPow && pkt.createdAt <= nowSec + 300L) {
+                    daemonController.notifyOutboundQueued(msgIdHex)
+                    AirGapIngestResult.AlreadyCarried(msgIdHex)
+                } else {
+                    AirGapIngestResult.Rejected("Invalid Air-Gap QR bundle (bad stamp or clock skew).")
+                }
+            }
         }
     }
 
@@ -432,8 +445,6 @@ class ChatRepository @Inject constructor(
         messageDao.insertIgnore(message) != -1L
 
     companion object {
-        private const val AIR_GAP_PEER_ADDRESS = "AIR_GAP_QR"
-
         /** Strips ISO control, format (including bidi override), and line-break characters from untrusted names. */
         fun sanitizeDisplayName(raw: String): String =
             raw.filter { ch ->

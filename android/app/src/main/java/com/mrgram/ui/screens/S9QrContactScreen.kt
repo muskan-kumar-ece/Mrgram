@@ -179,6 +179,14 @@ class S9ViewModel @Inject constructor(
                             )
                         }
                     }
+                    is com.mrgram.data.repo.AirGapIngestResult.AlreadyCarried -> {
+                        _state.update {
+                            it.copy(
+                                isPairing = false,
+                                airGapNotice = "Air-Gap QR bundle (${res.msgId.take(8)}…) already processed/queued for relay.",
+                            )
+                        }
+                    }
                     is com.mrgram.data.repo.AirGapIngestResult.Rejected -> {
                         _state.update { it.copy(isPairing = false, pairError = res.reason) }
                     }
@@ -351,6 +359,8 @@ private fun ScanQrTab(
     var deniedOnce by remember { mutableStateOf(false) }
     var manualUri by remember { mutableStateOf("") }
     var scanLocked by remember { mutableStateOf(false) }
+    var lastHandledUri by remember { mutableStateOf("") }
+    var lastHandledAtMs by remember { mutableStateOf(0L) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -386,8 +396,13 @@ private fun ScanQrTab(
             ) {
                 OfflineQrCameraPreview(
                     onDecoded = { text ->
-                        if (!scanLocked && (text.startsWith("mrgram://v1/") || com.mrgram.core.protocol.AirGapQrCodec.isPacketQrUri(text))) {
+                        val nowMs = System.currentTimeMillis()
+                        val debounced = text == lastHandledUri && (nowMs - lastHandledAtMs) < 3_000L
+                        val supported = text.startsWith("mrgram://v1/") || com.mrgram.core.protocol.AirGapQrCodec.isPacketQrUri(text)
+                        if (!scanLocked && !debounced && supported) {
                             scanLocked = true
+                            lastHandledUri = text
+                            lastHandledAtMs = nowMs
                             onQrDetected(text)
                         }
                     }

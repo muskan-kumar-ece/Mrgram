@@ -62,7 +62,7 @@ export async function createRelayServer(
     config.bridgeDeliverTimeoutMs,
   );
 
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, trustProxy: config.trustProxy });
   await app.register(websocket, {
     options: { maxPayload: 128 * 1024 },
   });
@@ -209,20 +209,30 @@ export async function createRelayServer(
   });
 
   app.get('/ready', async (_req, reply) => {
-    let dbOk = true;
-    let redisOk = true;
-    if (pool) {
+    const withTimeout = async <T>(p: Promise<T>, fallback: T): Promise<T> => {
+      let timer: NodeJS.Timeout | undefined;
       try {
-        await pool.query('SELECT 1');
-      } catch {
-        dbOk = false;
+        return await Promise.race([
+          p,
+          new Promise<T>((resolve) => {
+            timer = setTimeout(() => resolve(fallback), 2_000);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-    }
-    try {
-      redisOk = await leaseStore.ping();
-    } catch {
-      redisOk = false;
-    }
+    };
+
+    const dbOk = pool
+      ? await withTimeout(
+          pool.query('SELECT 1').then(() => true).catch(() => false),
+          false,
+        )
+      : true;
+    const redisOk = await withTimeout(
+      leaseStore.ping().catch(() => false),
+      false,
+    );
     const ready = dbOk && redisOk;
     return reply.code(ready ? 200 : 503).send({
       ready,

@@ -58,7 +58,7 @@ android {
     }
 
     lint {
-        checkReleaseBuilds = false
+        checkReleaseBuilds = !gradle.startParameter.isOffline
     }
 
     sourceSets {

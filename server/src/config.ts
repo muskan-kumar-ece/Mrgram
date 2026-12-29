@@ -1,6 +1,7 @@
 export interface ServerConfig {
   host: string;
   port: number;
+  trustProxy: boolean;
   databaseUrl?: string;
   redisUrl?: string;
   fcmProjectId?: string;
@@ -16,6 +17,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   return {
     host: env.HOST ?? '0.0.0.0',
     port: Number(env.PORT ?? 3000),
+    trustProxy: env.TRUST_PROXY === 'true' || env.TRUST_PROXY === '1',
     databaseUrl: env.DATABASE_URL?.trim() || undefined,
     redisUrl: env.REDIS_URL?.trim() || undefined,
     fcmProjectId: env.FCM_PROJECT_ID?.trim() || undefined,

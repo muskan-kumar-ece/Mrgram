@@ -339,11 +339,11 @@ Use this matrix during QA and before declaring any milestone complete:
 > **Instructions for Agents:** Update this table immediately when any task or step passes its exit gate. On resume or restart, read this table first to know the exact ground truth.
 
 ```yaml
-current_phase: "Step 9 Complete — Air-Gap QR, Sync Cursor, Docker Server & R8 Release Gate PASSED (TS 20/20, Android 94/94, 5.8M Release APK)"
-active_step: "Step 9 — Air-Gap QR Handoff, Sync Cursor, Server Packaging & Release Build ([~] Release Candidate 1.0.0-rc1)"
-next_exact_task: "Optional Step 9 Audit or deploy server container (`server/docker-compose.yml`) and sign release APK (`app-release-unsigned.apk`)"
+current_phase: "Step 9.1 Audited & Hardened Release Gate PASSED (TS 20/20, Android 95/95, 5.8M R8 Release APK)"
+active_step: "Step 9 — Air-Gap QR Handoff, Sync Cursor, Server Packaging & Release Build ([~] Release Candidate 1.0.0-rc1 Audited & Hardened)"
+next_exact_task: "Deploy server container (`server/docker-compose.yml`) and sign release APK (`app-release-unsigned.apk`) with release keystore + run optional multi-phone ADB QA"
 blocking_issues: "Physical ADB device checks (BLE Coded PHY range, 8h soak, USB-OTG SX1262 LoRa) and release keystore signing remain environment-dependent"
-last_verified_gate: "Step 9 Master Release Gate PASSED (2026-12-29): Server Vitest 20/20 (incl. GET /ready) + typecheck + tsc build, Android Gradle 94/94 across 27 suites (0 failures/errors/skipped, incl. Step9AirGapAndReleaseTest), app-debug.apk (23M), R8 app-release-unsigned.apk (5.8M)"
+last_verified_gate: "Step 9.1 Hardening Gate PASSED (2026-12-29): Server Vitest 20/20 (incl. afterToken pagination + 503 /ready guard) + typecheck + tsc build, Android Gradle 95/95 across 27 suites (0 failures/errors/skipped, incl. Step9AirGapAndReleaseTest + ThreePhoneEndToEndQaTest), app-debug.apk (24M), R8 app-release-unsigned.apk (5.8M)"
 ```
 
 | Step | Title | Target Screens | Status | Verified Date | Notes / Commit Ref |
@@ -356,4 +356,4 @@ last_verified_gate: "Step 9 Master Release Gate PASSED (2026-12-29): Server Vite
 | **Step 6** | Total Blackout DTN Store-Carry-Forward | `S4`, `S6` (DTN Stats), `S8` | `[~] Automated Scenario 4 Pass (Hardened)` | 2026-12-27 | Commits `f668f32` + `4dda1dc` — TS 17/17 (`vectors.test.ts` + `relay.test.ts`), Android 75/75 (`Step6DtnSyncTest`, `FourPhoneBlackoutScenario4QaTest`, `Step6ViewModelsTest`) |
 | **Step 7** | Wi-Fi Direct Files, Thumbnails & Opus Voice | `S8`, `S11` (Chunk Resume) | `[~] Automated 2-Phone Resume Pass (Hardened)` | 2026-12-27 | Commits `20fa99e` + `bc9db1a` — TS 19/19, Android 82/82 (`TwoPhoneFileResumeQaTest`, `Step7TransferHardeningTest`), `S7-H1..S7-H6`, `S7.1-H1..S7.1-H5` |
 | **Step 8** | Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa | `S7`, `S12` | `[~] Automated Pass (Hardened)` | 2026-12-28 | Commits `e9d05c5` + `a2f849f` — TS 20/20, Android 91/91, `S8-H1..S8-H6`, `S8.1-H1..S8.1-H5` |
-| **Step 9** | Air-Gap QR, Sync Cursor, Docker Server & R8 Release | `S7`, `S9`, `S11` | `[~] Release Gate Passed (1.0.0-rc1)` | 2026-12-29 | TS 20/20 (`GET /ready`, Docker, schema parity), Android 94/94 (`Step9AirGapAndReleaseTest`, `MIGRATION_4_5`), R8 APK `5.8M` (`qa_step9_release_gate.sh`) |
+| **Step 9** | Air-Gap QR, Sync Cursor, Docker Server & R8 Release | `S7`, `S9`, `S11` | `[~] Release Gate Passed (Hardened 1.0.0-rc1)` | 2026-12-29 | Commit `672d54b` + Step 9.1 hardening (`S9.1-H1..S9.1-H5`) — TS 20/20, Android 95/95, R8 APK `5.8M` |

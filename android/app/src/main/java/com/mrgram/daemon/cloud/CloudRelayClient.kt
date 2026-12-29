@@ -288,13 +288,16 @@ class CloudRelayClient @Inject constructor(
         serverUrl: String,
         sinceSec: Long = 0L,
         limit: Int = 200,
+        afterToken: String? = null,
     ): Result<Pair<List<DirectoryProfile>, Long>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val base = normalizeBaseUrl(serverUrl)
                 val safeSince = sinceSec.coerceAtLeast(0L)
                 val safeLimit = limit.coerceIn(1, 500)
-                val conn = (URL("$base/api/v1/directory/sync?since=$safeSince&limit=$safeLimit").openConnection() as HttpURLConnection).apply {
+                val afterParam = afterToken?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                    ?.let { "&afterToken=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
+                val conn = (URL("$base/api/v1/directory/sync?since=$safeSince&limit=$safeLimit$afterParam").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 10_000
                     readTimeout = 10_000

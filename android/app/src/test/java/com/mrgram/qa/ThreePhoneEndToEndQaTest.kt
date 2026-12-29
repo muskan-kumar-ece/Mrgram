@@ -133,7 +133,7 @@ class ThreePhoneEndToEndQaTest {
             for (sender in nodes) {
                 val item = sender.router.pollNext() ?: continue
                 progress = true
-                tickMs += 400L
+                tickMs += 650L
                 val stepSec = tickMs / 1000L
                 val route = when {
                     item.packetType == PacketType.ACK ->

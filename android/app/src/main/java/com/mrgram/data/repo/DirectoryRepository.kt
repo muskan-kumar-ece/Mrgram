@@ -27,9 +27,20 @@ class DirectoryRepository @Inject constructor(
     fun observeContactCount(): Flow<Int> = contactDao.observeAll().map { it.size }
 
     suspend fun registerMyHandle(handle: String): Result<DirectoryProfile> {
+        val cleanHandle = handle.trim().trimStart('@').lowercase()
+        val myIdentity = identityRepository.getIdentity()
+            ?: return Result.failure(IllegalStateException("Create your offline identity first."))
         val url = bridgeRepository.getConfig().serverUrl
-        return cloudRelayClient.registerDirectory(url, handle)
-            .onSuccess { profile -> identityRepository.updateHandle(profile.handle) }
+        return cloudRelayClient.registerDirectory(url, cleanHandle).mapCatching { profile ->
+            require(profile.uid.equals(myIdentity.uid, ignoreCase = true)) {
+                "Directory server returned mismatched UID"
+            }
+            require(profile.handle.trim().trimStart('@').equals(cleanHandle, ignoreCase = true)) {
+                "Directory server returned mismatched @handle"
+            }
+            identityRepository.updateHandle(cleanHandle)
+            profile
+        }
     }
 
     suspend fun preTripOfflineSync(
@@ -43,78 +54,103 @@ class DirectoryRepository @Inject constructor(
         val mySecrets = identityRepository.getVaultSecrets()
             ?: return Result.failure(IllegalStateException("Local private keys unavailable."))
 
+        val cursorManaged = (sinceSec == null)
         val config = bridgeRepository.getConfig()
-        val effectiveSince = sinceSec ?: if (forceFullSync) 0L else config.lastDirSyncSec
+        var pageSince = sinceSec ?: if (forceFullSync) 0L else config.lastDirSyncSec
+        var pageAfterToken: String? = null
         val safeLimit = limit.coerceIn(1, 500)
-        val (profiles, syncedAtSec) = cloudRelayClient.syncDirectory(config.serverUrl, effectiveSince, safeLimit)
-            .getOrElse { return Result.failure(it) }
+        val maxPages = 10
 
         return runCatching {
             val myUidBytes = HexUtils.fromHex(myIdentity.uid)
             var totalSynced = 0
             var newlyAdded = 0
-            var maxUpdatedAt = effectiveSince
-            for (profile in profiles) {
-                if (profile.updatedAt > maxUpdatedAt) {
-                    maxUpdatedAt = profile.updatedAt
-                }
-                val edPub = runCatching { HexUtils.fromHex(profile.ed25519Pub) }.getOrNull() ?: continue
-                val xPub = runCatching { HexUtils.fromHex(profile.x25519Pub) }.getOrNull() ?: continue
-                val sigBytes = runCatching { HexUtils.fromHex(profile.sig) }.getOrNull() ?: continue
-                if (edPub.size != 32 || xPub.size != 32 || sigBytes.size != 64) continue
+            var latestSyncedAt = 0L
+            var maxUpdatedAt = pageSince
 
-                val cleanHandle = profile.handle.trim().trimStart('@').lowercase()
-                if (cleanHandle.isEmpty()) continue
+            for (page in 0 until maxPages) {
+                val (profiles, syncedAtSec) = cloudRelayClient
+                    .syncDirectory(config.serverUrl, pageSince, safeLimit, pageAfterToken)
+                    .getOrThrow()
+                latestSyncedAt = maxOf(latestSyncedAt, syncedAtSec)
 
-                val expectedUid = HexUtils.toHex(CryptoManager.blake3(edPub, 16))
-                val expectedToken = HexUtils.toHex(CryptoManager.deriveServerRoutingToken(edPub))
-                if (!profile.uid.equals(expectedUid, ignoreCase = true) ||
-                    !profile.serverRoutingToken.equals(expectedToken, ignoreCase = true)
-                ) {
-                    continue
-                }
-                val signedPayload = CryptoManager.buildDirectoryRegisterPayload(
-                    expectedToken,
-                    cleanHandle,
-                    HexUtils.toHex(xPub),
-                )
-                if (!CryptoManager.verifyEd25519(edPub, signedPayload, sigBytes)) {
-                    continue
-                }
-                if (expectedUid == myIdentity.uid) continue
+                for (profile in profiles) {
+                    if (profile.updatedAt > maxUpdatedAt) {
+                        maxUpdatedAt = profile.updatedAt
+                    }
+                    val edPub = runCatching { HexUtils.fromHex(profile.ed25519Pub) }.getOrNull() ?: continue
+                    val xPub = runCatching { HexUtils.fromHex(profile.x25519Pub) }.getOrNull() ?: continue
+                    val sigBytes = runCatching { HexUtils.fromHex(profile.sig) }.getOrNull() ?: continue
+                    if (edPub.size != 32 || xPub.size != 32 || sigBytes.size != 64) continue
 
-                val sharedSecret = CryptoManager.deriveSharedRendezvousSecret(
-                    myX25519Priv = mySecrets.x25519Priv,
-                    peerX25519Pub = xPub,
-                    myUid = myUidBytes,
-                    peerUid = HexUtils.fromHex(expectedUid),
-                )
-                val existing = contactDao.getById(expectedUid)
-                if (existing == null) newlyAdded++
-                val cleanName = ChatRepository.sanitizeDisplayName(profile.displayName)
-                    .ifEmpty { "@$cleanHandle" }
-                contactDao.upsert(
-                    ContactEntity(
-                        userId = expectedUid,
-                        displayName = cleanName,
-                        handle = cleanHandle,
-                        ed25519Pub = HexUtils.toHex(edPub),
-                        x25519Pub = HexUtils.toHex(xPub),
-                        sharedRendezvousSecret = HexUtils.toHex(sharedSecret),
-                        serverRoutingToken = expectedToken,
-                        verifiedViaQr = existing?.verifiedViaQr ?: false,
-                        addedAt = existing?.addedAt ?: nowEpochSec,
+                    val cleanHandle = profile.handle.trim().trimStart('@').lowercase()
+                    if (cleanHandle.isEmpty()) continue
+
+                    val expectedUid = HexUtils.toHex(CryptoManager.blake3(edPub, 16))
+                    val expectedToken = HexUtils.toHex(CryptoManager.deriveServerRoutingToken(edPub))
+                    if (!profile.uid.equals(expectedUid, ignoreCase = true) ||
+                        !profile.serverRoutingToken.equals(expectedToken, ignoreCase = true)
+                    ) {
+                        continue
+                    }
+                    val signedPayload = CryptoManager.buildDirectoryRegisterPayload(
+                        expectedToken,
+                        cleanHandle,
+                        HexUtils.toHex(xPub),
                     )
-                )
-                totalSynced++
+                    if (!CryptoManager.verifyEd25519(edPub, signedPayload, sigBytes)) {
+                        continue
+                    }
+                    if (expectedUid == myIdentity.uid) continue
+
+                    val sharedSecret = CryptoManager.deriveSharedRendezvousSecret(
+                        myX25519Priv = mySecrets.x25519Priv,
+                        peerX25519Pub = xPub,
+                        myUid = myUidBytes,
+                        peerUid = HexUtils.fromHex(expectedUid),
+                    )
+                    val existing = contactDao.getById(expectedUid)
+                    if (existing == null) newlyAdded++
+                    val cleanName = ChatRepository.sanitizeDisplayName(profile.displayName)
+                        .ifEmpty { "@$cleanHandle" }
+                    contactDao.upsert(
+                        ContactEntity(
+                            userId = expectedUid,
+                            displayName = cleanName,
+                            handle = cleanHandle,
+                            ed25519Pub = HexUtils.toHex(edPub),
+                            x25519Pub = HexUtils.toHex(xPub),
+                            sharedRendezvousSecret = HexUtils.toHex(sharedSecret),
+                            serverRoutingToken = expectedToken,
+                            verifiedViaQr = existing?.verifiedViaQr ?: false,
+                            addedAt = existing?.addedAt ?: nowEpochSec,
+                        )
+                    )
+                    totalSynced++
+                }
+
+                if (profiles.size < safeLimit) {
+                    if (cursorManaged) {
+                        val nextCursor = maxOf(maxUpdatedAt, latestSyncedAt)
+                        bridgeRepository.saveDirectorySyncCursor(nextCursor)
+                    }
+                    break
+                }
+
+                val last = profiles.last()
+                val nextSince = last.updatedAt
+                val nextAfter = last.serverRoutingToken.trim().lowercase()
+                if (nextSince == pageSince && nextAfter == pageAfterToken) {
+                    break
+                }
+                pageSince = nextSince
+                pageAfterToken = nextAfter
+                if (page == maxPages - 1 && cursorManaged && nextSince > 0L) {
+                    bridgeRepository.saveDirectorySyncCursor(nextSince)
+                }
             }
-            val nextCursor = if (profiles.size >= safeLimit) {
-                maxUpdatedAt
-            } else {
-                maxOf(maxUpdatedAt, syncedAtSec)
-            }
-            bridgeRepository.saveDirectorySyncCursor(nextCursor)
-            PreTripSyncSummary(totalSynced = totalSynced, newlyAdded = newlyAdded, syncedAtSec = syncedAtSec)
+
+            PreTripSyncSummary(totalSynced = totalSynced, newlyAdded = newlyAdded, syncedAtSec = latestSyncedAt)
         }
     }
 

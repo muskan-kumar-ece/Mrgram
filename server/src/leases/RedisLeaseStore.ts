@@ -249,7 +249,10 @@ export class MinimalRespClient implements RedisCommandClient {
   private pending: Array<{ resolve: (v: string | null) => void; reject: (e: Error) => void }> = [];
   private connectPromise: Promise<void> | null = null;
 
-  constructor(private readonly redisUrl: string) {}
+  constructor(
+    private readonly redisUrl: string,
+    private readonly commandTimeoutMs: number = 2_000,
+  ) {}
 
   private async ensureConnected(): Promise<net.Socket> {
     if (this.socket && !this.socket.destroyed) return this.socket;
@@ -266,7 +269,12 @@ export class MinimalRespClient implements RedisCommandClient {
     let settled = false;
     this.buffer = Buffer.alloc(0);
     this.connectPromise = new Promise<void>((resolve, reject) => {
+      let connectTimer: NodeJS.Timeout | undefined;
       const failConnect = (err: Error, sock?: net.Socket) => {
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+        }
         if (this.socket === sock) this.socket = null;
         this.connectPromise = null;
         this.buffer = Buffer.alloc(0);
@@ -283,6 +291,10 @@ export class MinimalRespClient implements RedisCommandClient {
         try {
           if (password) await this.sendRaw(sock, ['AUTH', password]);
           if (dbIndex > 0) await this.sendRaw(sock, ['SELECT', String(dbIndex)]);
+          if (connectTimer) {
+            clearTimeout(connectTimer);
+            connectTimer = undefined;
+          }
           this.socket = sock;
           this.connectPromise = null;
           if (!settled) {
@@ -293,11 +305,18 @@ export class MinimalRespClient implements RedisCommandClient {
           failConnect(err as Error, sock);
         }
       });
+      connectTimer = setTimeout(() => {
+        failConnect(new Error('Redis connect timeout'), sock);
+      }, this.commandTimeoutMs);
       sock.on('data', (chunk: Buffer) => this.onData(chunk));
       sock.on('error', (err) => {
         failConnect(err, sock);
       });
       sock.on('close', () => {
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+        }
         const waiters = this.pending.splice(0);
         waiters.forEach((w) => w.reject(new Error('Redis connection closed')));
         if (this.socket === sock) this.socket = null;
@@ -372,11 +391,28 @@ export class MinimalRespClient implements RedisCommandClient {
       parts.push(`$${bLen}\r\n${arg}\r\n`);
     }
     return new Promise<string | null>((resolve, reject) => {
-      const entry = { resolve, reject };
+      let cmdTimer: NodeJS.Timeout | undefined;
+      const entry = {
+        resolve: (v: string | null) => {
+          if (cmdTimer) clearTimeout(cmdTimer);
+          resolve(v);
+        },
+        reject: (e: Error) => {
+          if (cmdTimer) clearTimeout(cmdTimer);
+          reject(e);
+        },
+      };
       this.pending.push(entry);
+      cmdTimer = setTimeout(() => {
+        const idx = this.pending.indexOf(entry);
+        if (idx !== -1) this.pending.splice(idx, 1);
+        sock.destroy(new Error('Redis command timeout'));
+        reject(new Error('Redis command timeout'));
+      }, this.commandTimeoutMs);
       try {
         sock.write(parts.join(''));
       } catch (err) {
+        if (cmdTimer) clearTimeout(cmdTimer);
         const idx = this.pending.indexOf(entry);
         if (idx !== -1) this.pending.splice(idx, 1);
         reject(err as Error);
@@ -442,8 +478,12 @@ export class RedisLeaseStore implements LeaseStore {
 
   async ping(): Promise<boolean> {
     if (!this.client.ping) return true;
-    const pong = await this.client.ping();
-    return pong.trim().toUpperCase() === 'PONG';
+    try {
+      const pong = await this.client.ping();
+      return pong.trim().toUpperCase() === 'PONG';
+    } catch {
+      return false;
+    }
   }
 
   private async withKeyLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {

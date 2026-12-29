@@ -985,8 +985,9 @@ class DirectMessageEngine @Inject constructor(
 
         seenPacketDao.markSeen(SeenPacketEntity(packetId = packetIdHex, seenAt = nowSec))
 
-        // Record BLE reverse paths ("ack:<msgId>") on non-DTN MSG/BRIDGE_DELIVER, and symmetric paths on REACH_LEASE/ACK
-        if (fromPeerAddress != CLOUD_PEER_ADDRESS) {
+        // Guard against recording non-BLE virtual transports (Cloud Relay or Air-Gap QR) as BLE next-hop MACs
+        val isVirtualTransport = fromPeerAddress == CLOUD_PEER_ADDRESS || fromPeerAddress == AIR_GAP_PEER_ADDRESS
+        if (!isVirtualTransport) {
             when (pkt.type) {
                 PacketType.BRIDGE_DELIVER -> {
                     val msgReverseKey = "ack:${HexUtils.toHex(pkt.msgId)}"
@@ -1712,6 +1713,7 @@ class DirectMessageEngine @Inject constructor(
         const val CLOUD_PEER_ADDRESS = "CLOUD_RELAY"
         const val WIFI_DIRECT_PEER_ADDRESS = "WIFI_DIRECT"
         const val LORA_PEER_ADDRESS = "LORA_SUB_GHZ"
+        const val AIR_GAP_PEER_ADDRESS = "AIR_GAP_QR"
         const val BRIDGE_RECEIPT_MARKER: Byte = 0xFE.toByte()
         const val MAX_TEXT_BYTES = 16 * 1024
         const val DIRECT_MSG_HOP_LIMIT = 7

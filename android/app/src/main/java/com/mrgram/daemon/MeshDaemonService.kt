@@ -186,11 +186,21 @@ class MeshDaemonService : Service() {
             refreshConnectivitySnapshot()
         }
 
-        // Single conflated worker draining Priority 0..4 OutboundRouterLoop + pending retries
+        // Single conflated worker draining Priority 0..4 OutboundRouterLoop + pending retries + online DTN courier bundles
         serviceScope.launch {
             for (ignored in flushSignal) {
                 drainPriorityQueue()
                 flushPendingOutboundRetries()
+                if (cloudRelayClient.isAuthenticated.value) {
+                    val myUid = identityDao.getIdentity()?.uid
+                    val bat = telemetryProvider.readSnapshot().batteryPct
+                    connectivityWatcher.flushOnCloudAuthenticated(
+                        myUid = myUid,
+                        batteryPct = bat,
+                        isMeteredCellular = isMeteredCellular,
+                        cloudRelayClient = cloudRelayClient,
+                    )
+                }
             }
         }
 

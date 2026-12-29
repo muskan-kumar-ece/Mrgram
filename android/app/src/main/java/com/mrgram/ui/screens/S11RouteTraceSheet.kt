@@ -436,11 +436,15 @@ fun S11RouteTraceSheet(
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text("  Retry Delivery Now", fontWeight = FontWeight.Bold)
                         }
-                        androidx.compose.material3.OutlinedButton(
-                            onClick = viewModel::generateAirGapQr,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Show Zero-RF Air-Gap QR Bundle", fontWeight = FontWeight.Bold)
+                        val supportsAirGapQr = currentMsg.mediaType != com.mrgram.core.protocol.MediaKind.IMAGE.name &&
+                            currentMsg.mediaType != com.mrgram.core.protocol.MediaKind.FILE.name
+                        if (supportsAirGapQr) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = viewModel::generateAirGapQr,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Show Zero-RF Air-Gap QR Bundle", fontWeight = FontWeight.Bold)
+                            }
                         }
                         retryNotice?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
