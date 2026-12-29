@@ -1,6 +1,7 @@
 package com.mrgram.ui.screens
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -87,6 +88,10 @@ fun S2PermissionsScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { viewModel.refresh() }
 
+    val enableBtLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { viewModel.refresh() }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -106,13 +111,33 @@ fun S2PermissionsScreen(
             color = ext.muted,
         )
 
+        val btReady = snap.bluetoothGranted && snap.bluetoothEnabled
         PermissionCard(
             title = "Nearby Bluetooth Devices",
-            description = "Discover nearby peers, send texts, and relay multi-hop packets.",
-            statusLabel = if (snap.bluetoothGranted) "Granted" else "Required",
-            granted = snap.bluetoothGranted,
-            isRequired = true,
-            onRequest = { multiLauncher.launch(viewModel.permissionChecker.requiredBluetoothPermissions()) },
+            description = if (snap.bluetoothGranted && !snap.bluetoothEnabled) {
+                "Bluetooth permission is granted, but your phone's Bluetooth radio is currently turned off."
+            } else {
+                "Discover nearby peers, send texts, and relay multi-hop packets."
+            },
+            statusLabel = when {
+                btReady -> "Granted"
+                snap.bluetoothGranted -> "Bluetooth Off"
+                else -> "Required"
+            },
+            granted = btReady,
+            isRequired = !snap.bluetoothGranted,
+            actionLabel = if (snap.bluetoothGranted && !snap.bluetoothEnabled) "Turn On Bluetooth" else "Allow",
+            onRequest = {
+                if (!snap.bluetoothGranted) {
+                    multiLauncher.launch(viewModel.permissionChecker.requiredBluetoothPermissions())
+                } else {
+                    val enableIntent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                    runCatching { enableBtLauncher.launch(enableIntent) }
+                        .onFailure {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                        }
+                }
+            },
         )
 
         PermissionCard(
@@ -193,6 +218,7 @@ private fun PermissionCard(
     statusLabel: String,
     granted: Boolean,
     isRequired: Boolean,
+    actionLabel: String = "Allow",
     onRequest: () -> Unit,
 ) {
     val ext = MrGramTheme.colors
@@ -233,7 +259,7 @@ private fun PermissionCard(
             Text(description, style = MaterialTheme.typography.bodySmall, color = ext.muted)
             if (!granted) {
                 OutlinedButton(onClick = onRequest, shape = RoundedCornerShape(10.dp)) {
-                    Text("Allow")
+                    Text(actionLabel)
                 }
             }
         }

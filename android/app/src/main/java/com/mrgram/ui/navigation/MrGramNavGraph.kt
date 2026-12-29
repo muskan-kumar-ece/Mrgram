@@ -38,15 +38,16 @@ sealed class DeepLinkTarget {
 @Composable
 fun MrGramNavGraph(
     startDestination: String,
+    revokedBleRedirect: Boolean = false,
     pendingDeepLink: DeepLinkTarget? = null,
     onDeepLinkConsumed: () -> Unit = {},
 ) {
     val navController = rememberNavController()
 
     // If BLE permission is revoked while app is backgrounded, warm resume redirects straight to S2.
-    LaunchedEffect(startDestination) {
+    LaunchedEffect(revokedBleRedirect) {
         val currentRoute = navController.currentBackStackEntry?.destination?.route
-        if (startDestination == Routes.s2(returning = true) && currentRoute != Routes.S2_PERMISSIONS) {
+        if (revokedBleRedirect && currentRoute != Routes.S2_PERMISSIONS) {
             navController.navigate(Routes.s2(returning = true)) {
                 popUpTo(0) { inclusive = true }
             }
@@ -54,8 +55,8 @@ fun MrGramNavGraph(
     }
 
     // Consume incoming notification deep-links once the user is cleared into MAIN_SHELL.
-    LaunchedEffect(startDestination, pendingDeepLink) {
-        if (startDestination == Routes.MAIN_SHELL && pendingDeepLink != null) {
+    LaunchedEffect(startDestination, revokedBleRedirect, pendingDeepLink) {
+        if (!revokedBleRedirect && startDestination == Routes.MAIN_SHELL && pendingDeepLink != null) {
             navController.navigate(DeepLinkTarget.toRoute(pendingDeepLink)) {
                 launchSingleTop = true
             }

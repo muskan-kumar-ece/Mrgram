@@ -1,6 +1,7 @@
 package com.mrgram.ui.navigation
 
 import android.Manifest
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -20,6 +21,7 @@ data class PermissionSnapshot(
     val notificationsGranted: Boolean,
     val batteryUnrestricted: Boolean,
     val cameraGranted: Boolean,
+    val bluetoothEnabled: Boolean = true,
 ) {
     val canEnterMesh: Boolean get() = bluetoothGranted
 }
@@ -67,12 +69,15 @@ class AndroidPermissionChecker @Inject constructor(
     override fun snapshot(): PermissionSnapshot {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val btOn = bm?.adapter?.isEnabled ?: false
         return PermissionSnapshot(
             bluetoothGranted = allGranted(requiredBluetoothPermissions()),
             wifiLocationGranted = allGranted(wifiLocationPermissions()),
             notificationsGranted = allGranted(notificationPermissions()),
             batteryUnrestricted = ignoringBattery,
             cameraGranted = hasPermission(Manifest.permission.CAMERA),
+            bluetoothEnabled = btOn,
         )
     }
 
