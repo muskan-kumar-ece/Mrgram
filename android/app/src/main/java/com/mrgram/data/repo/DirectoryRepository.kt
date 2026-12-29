@@ -29,27 +29,35 @@ class DirectoryRepository @Inject constructor(
     suspend fun registerMyHandle(handle: String): Result<DirectoryProfile> {
         val url = bridgeRepository.getConfig().serverUrl
         return cloudRelayClient.registerDirectory(url, handle)
+            .onSuccess { profile -> identityRepository.updateHandle(profile.handle) }
     }
 
     suspend fun preTripOfflineSync(
-        sinceSec: Long = 0L,
+        sinceSec: Long? = null,
         limit: Int = 200,
         nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+        forceFullSync: Boolean = false,
     ): Result<PreTripSyncSummary> {
         val myIdentity = identityRepository.getIdentity()
             ?: return Result.failure(IllegalStateException("Create your offline identity first."))
         val mySecrets = identityRepository.getVaultSecrets()
             ?: return Result.failure(IllegalStateException("Local private keys unavailable."))
 
-        val serverUrl = bridgeRepository.getConfig().serverUrl
-        val (profiles, syncedAtSec) = cloudRelayClient.syncDirectory(serverUrl, sinceSec, limit)
+        val config = bridgeRepository.getConfig()
+        val effectiveSince = sinceSec ?: if (forceFullSync) 0L else config.lastDirSyncSec
+        val safeLimit = limit.coerceIn(1, 500)
+        val (profiles, syncedAtSec) = cloudRelayClient.syncDirectory(config.serverUrl, effectiveSince, safeLimit)
             .getOrElse { return Result.failure(it) }
 
         return runCatching {
             val myUidBytes = HexUtils.fromHex(myIdentity.uid)
             var totalSynced = 0
             var newlyAdded = 0
+            var maxUpdatedAt = effectiveSince
             for (profile in profiles) {
+                if (profile.updatedAt > maxUpdatedAt) {
+                    maxUpdatedAt = profile.updatedAt
+                }
                 val edPub = runCatching { HexUtils.fromHex(profile.ed25519Pub) }.getOrNull() ?: continue
                 val xPub = runCatching { HexUtils.fromHex(profile.x25519Pub) }.getOrNull() ?: continue
                 val sigBytes = runCatching { HexUtils.fromHex(profile.sig) }.getOrNull() ?: continue
@@ -100,6 +108,12 @@ class DirectoryRepository @Inject constructor(
                 )
                 totalSynced++
             }
+            val nextCursor = if (profiles.size >= safeLimit) {
+                maxUpdatedAt
+            } else {
+                maxOf(maxUpdatedAt, syncedAtSec)
+            }
+            bridgeRepository.saveDirectorySyncCursor(nextCursor)
             PreTripSyncSummary(totalSynced = totalSynced, newlyAdded = newlyAdded, syncedAtSec = syncedAtSec)
         }
     }

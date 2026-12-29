@@ -20,6 +20,13 @@ sealed class QrPairResult {
     data class Failure(val reason: String) : QrPairResult()
 }
 
+sealed class AirGapIngestResult {
+    data class DeliveredToMe(val chatId: String, val senderName: String) : AirGapIngestResult()
+    data class ChannelDelivered(val topic: String) : AirGapIngestResult()
+    data class ParkedForRelay(val msgId: String, val newlyParked: Boolean) : AirGapIngestResult()
+    data class Rejected(val reason: String) : AirGapIngestResult()
+}
+
 data class ChatListItem(
     val userId: String,
     val displayName: String,
@@ -42,6 +49,7 @@ class ChatRepository @Inject constructor(
     private val fileTransferDao: com.mrgram.data.local.dao.FileTransferDao? = null,
     private val fileTransferManager: com.mrgram.daemon.FileTransferManager? = null,
     private val mediaProcessor: com.mrgram.daemon.media.MediaProcessor? = null,
+    private val dtnSyncLoop: com.mrgram.daemon.DtnSyncLoop? = null,
 ) {
     constructor(
         contactDao: ContactDao,
@@ -50,7 +58,7 @@ class ChatRepository @Inject constructor(
         directMessageEngine: DirectMessageEngine,
         daemonController: DaemonController,
         meshRepository: MeshRepository,
-    ) : this(contactDao, messageDao, identityRepository, directMessageEngine, daemonController, meshRepository, null, null, null)
+    ) : this(contactDao, messageDao, identityRepository, directMessageEngine, daemonController, meshRepository, null, null, null, null)
 
     fun observeContacts(): Flow<List<ContactEntity>> = contactDao.observeAll()
 
@@ -255,6 +263,93 @@ class ChatRepository @Inject constructor(
         daemonController.enqueueRoutedFrame(frame)
     }
 
+    suspend fun exportAirGapQrUri(
+        msgId: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): Result<String> = runCatching {
+        val myUid = identityRepository.getIdentity()?.uid ?: error("Identity missing")
+        val msg = messageDao.getById(msgId) ?: error("Message not found")
+        require(!msg.isChannel) { "Channel posts use PoW broadcast instead of private Air-Gap QR" }
+        require(msg.senderId == myUid) { "Only outbound messages can be exported as Air-Gap QR" }
+        require(
+            msg.mediaType != com.mrgram.core.protocol.MediaKind.IMAGE.name &&
+                msg.mediaType != com.mrgram.core.protocol.MediaKind.FILE.name
+        ) {
+            "Large files exceed QR byte capacity; export compact text/location/voice messages only"
+        }
+        val frame = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            directMessageEngine.buildWireBytesForMessage(msg, nowSec)
+        } ?: error("Contact keys unavailable for Air-Gap QR export")
+        val pkt = CborCodec.decodePacket(frame.wireBytes)
+        val dtnWire = CborCodec.encodePacket(
+            pkt.copy(
+                routeHint = com.mrgram.core.protocol.RouteHint.DTN,
+                copiesLeft = maxOf(pkt.copiesLeft, 2),
+            )
+        )
+        com.mrgram.core.protocol.AirGapQrCodec.encodePacketUri(dtnWire)
+    }
+
+    suspend fun ingestAirGapPacketUri(
+        rawUri: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): AirGapIngestResult {
+        val (pkt, wireBytes) = try {
+            com.mrgram.core.protocol.AirGapQrCodec.decodePacketUri(rawUri)
+        } catch (e: Exception) {
+            return AirGapIngestResult.Rejected(e.message ?: "Invalid Air-Gap QR packet")
+        }
+        if (pkt.expiresAt < nowSec) {
+            return AirGapIngestResult.Rejected("Air-Gap QR bundle has expired.")
+        }
+
+        return when (
+            val res = directMessageEngine.handleIncomingFrame(
+                rawBytes = wireBytes,
+                fromPeerLabel = "Air-Gap QR",
+                fromPeerAddress = AIR_GAP_PEER_ADDRESS,
+                nowSec = nowSec,
+            )
+        ) {
+            is com.mrgram.daemon.IncomingPacketResult.MessageReceived -> {
+                daemonController.enqueueRoutedFrame(
+                    com.mrgram.daemon.OutboundFrame(
+                        msgId = HexUtils.toHex(pkt.msgId),
+                        packetId = HexUtils.toHex(res.ackPacket.packetId),
+                        wireBytes = res.ackWireBytes,
+                        priority = res.ackPacket.priority,
+                        destTagHex = HexUtils.toHex(res.ackPacket.destTag),
+                        packetType = com.mrgram.core.protocol.PacketType.ACK,
+                        createdAtSec = nowSec,
+                    )
+                )
+                AirGapIngestResult.DeliveredToMe(res.message.chatId, res.senderName)
+            }
+            is com.mrgram.daemon.IncomingPacketResult.ChannelMessageReceived -> {
+                AirGapIngestResult.ChannelDelivered(res.topic)
+            }
+            is com.mrgram.daemon.IncomingPacketResult.DtnBundleReceived -> {
+                val parked = dtnSyncLoop?.storeIncomingBundle(
+                    rawBytes = res.rawBytes,
+                    nowSec = nowSec,
+                ) ?: false
+                daemonController.ensureMeshRunning()
+                AirGapIngestResult.ParkedForRelay(HexUtils.toHex(res.packet.msgId), parked)
+            }
+            is com.mrgram.daemon.IncomingPacketResult.SosReceived -> {
+                val parked = dtnSyncLoop?.storeIncomingBundle(wireBytes, nowSec = nowSec) ?: false
+                daemonController.ensureMeshRunning()
+                AirGapIngestResult.ParkedForRelay(HexUtils.toHex(pkt.msgId), parked)
+            }
+            is com.mrgram.daemon.IncomingPacketResult.Forward -> {
+                val parked = dtnSyncLoop?.storeIncomingBundle(res.directive.wireBytes, nowSec = nowSec) ?: false
+                daemonController.ensureMeshRunning()
+                AirGapIngestResult.ParkedForRelay(HexUtils.toHex(pkt.msgId), parked)
+            }
+            else -> AirGapIngestResult.Rejected("Air-Gap bundle already seen or invalid.")
+        }
+    }
+
     suspend fun markChatRead(chatId: String) {
         messageDao.markChatRead(chatId)
     }
@@ -337,6 +432,8 @@ class ChatRepository @Inject constructor(
         messageDao.insertIgnore(message) != -1L
 
     companion object {
+        private const val AIR_GAP_PEER_ADDRESS = "AIR_GAP_QR"
+
         /** Strips ISO control, format (including bidi override), and line-break characters from untrusted names. */
         fun sanitizeDisplayName(raw: String): String =
             raw.filter { ch ->

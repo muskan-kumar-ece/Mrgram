@@ -82,6 +82,16 @@ class BridgeRepository @Inject constructor(
         clean
     }
 
+    suspend fun saveDirectorySyncCursor(syncedSec: Long) {
+        configMutex.withLock {
+            val c = getConfig()
+            val clamped = syncedSec.coerceAtLeast(0L)
+            if (clamped != c.lastDirSyncSec) {
+                bridgeConfigDao.upsert(c.copy(lastDirSyncSec = clamped))
+            }
+        }
+    }
+
     companion object {
         fun normalizeValidServerUrl(raw: String): String? {
             val trimmed = raw.trim().trimEnd('/')

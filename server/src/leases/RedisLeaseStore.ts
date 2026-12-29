@@ -30,6 +30,7 @@ export interface LeaseStore {
   registerPubKey(serverRoutingToken: string, ed25519PubHex: string): Promise<void>;
   getPubKey(serverRoutingToken: string): Promise<string | null>;
   pruneExpired(nowSec: number): Promise<void>;
+  ping(): Promise<boolean>;
   close(): Promise<void>;
 }
 
@@ -217,6 +218,10 @@ export class InMemoryLeaseStore implements LeaseStore {
     }
   }
 
+  async ping(): Promise<boolean> {
+    return true;
+  }
+
   async close(): Promise<void> {
     this.leasesByToken.clear();
     this.lastIssuedByTokenGw.clear();
@@ -230,6 +235,7 @@ export interface RedisCommandClient {
   get(key: string): Promise<string | null>;
   setex(key: string, seconds: number, value: string): Promise<void>;
   del(key: string): Promise<void>;
+  ping?(): Promise<string>;
   quit(): Promise<void>;
 }
 
@@ -395,6 +401,10 @@ export class MinimalRespClient implements RedisCommandClient {
     await this.exec(['DEL', key]);
   }
 
+  async ping(): Promise<string> {
+    return (await this.exec(['PING'])) ?? 'PONG';
+  }
+
   async quit(): Promise<void> {
     const sock = this.socket;
     if (sock && !sock.destroyed) {
@@ -428,6 +438,12 @@ export class RedisLeaseStore implements LeaseStore {
 
   async init(): Promise<void> {
     // Connection established lazily on first command or verified in production health checks.
+  }
+
+  async ping(): Promise<boolean> {
+    if (!this.client.ping) return true;
+    const pong = await this.client.ping();
+    return pong.trim().toUpperCase() === 'PONG';
   }
 
   private async withKeyLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {

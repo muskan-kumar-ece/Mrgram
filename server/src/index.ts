@@ -208,6 +208,30 @@ export async function createRelayServer(
     });
   });
 
+  app.get('/ready', async (_req, reply) => {
+    let dbOk = true;
+    let redisOk = true;
+    if (pool) {
+      try {
+        await pool.query('SELECT 1');
+      } catch {
+        dbOk = false;
+      }
+    }
+    try {
+      redisOk = await leaseStore.ping();
+    } catch {
+      redisOk = false;
+    }
+    const ready = dbOk && redisOk;
+    return reply.code(ready ? 200 : 503).send({
+      ready,
+      protocolVersion: SERVER_PROTOCOL_VERSION,
+      postgres: pool ? (dbOk ? 'ok' : 'down') : 'memory',
+      redis: config.redisUrl ? (redisOk ? 'ok' : 'down') : 'memory',
+    });
+  });
+
   const pruneTimer = setInterval(() => {
     const nowSec = Math.floor(Date.now() / 1000);
     socketManager.pruneExpiredOrigins(nowSec);
@@ -234,6 +258,9 @@ export async function createRelayServer(
       await app.close();
       await leaseStore.close();
       await mailboxStore.close();
+      if (pool) {
+        await pool.end();
+      }
     },
   };
 }
@@ -244,4 +271,15 @@ if (isMain) {
   const server = await createRelayServer(cfg);
   const address = await server.start();
   console.log(`MrGram Cloud Relay listening at ${address}`);
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}; shutting down MrGram Cloud Relay...`);
+    await server.close();
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
+  process.on('SIGINT', () => { void shutdown('SIGINT'); });
 }

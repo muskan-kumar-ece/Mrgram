@@ -339,11 +339,11 @@ Use this matrix during QA and before declaring any milestone complete:
 > **Instructions for Agents:** Update this table immediately when any task or step passes its exit gate. On resume or restart, read this table first to know the exact ground truth.
 
 ```yaml
-current_phase: "Step 8.1 Audited & Hardened Gate PASSED (TS 20/20, Android 91/91, 24M APK); Physical QA Ready via scripts/qa_step8_hardening_gate.sh"
-active_step: "Step 8 — Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa ([~] Audited & Hardened)"
-next_exact_task: "Run physical device QA gates (scripts/qa_step7_file_voice_gate.sh and scripts/qa_step8_hardening_gate.sh) on connected ADB hardware"
-blocking_issues: "Physical 8-hour battery soak, Coded PHY range, and USB-OTG SX1262 LoRa hardware tests require attached ADB phones"
-last_verified_gate: "Step 8.1 Hardening Gate PASSED (2026-12-28): Server Vitest 20/20 + typecheck + tsc build, Android Gradle 91/91 across 26 suites (0 failures/errors/skipped, incl. Step8ResilienceTest, Step8ViewModelsTest, Step4BridgeTest), app-debug.apk (24M)"
+current_phase: "Step 9 Complete — Air-Gap QR, Sync Cursor, Docker Server & R8 Release Gate PASSED (TS 20/20, Android 94/94, 5.8M Release APK)"
+active_step: "Step 9 — Air-Gap QR Handoff, Sync Cursor, Server Packaging & Release Build ([~] Release Candidate 1.0.0-rc1)"
+next_exact_task: "Optional Step 9 Audit or deploy server container (`server/docker-compose.yml`) and sign release APK (`app-release-unsigned.apk`)"
+blocking_issues: "Physical ADB device checks (BLE Coded PHY range, 8h soak, USB-OTG SX1262 LoRa) and release keystore signing remain environment-dependent"
+last_verified_gate: "Step 9 Master Release Gate PASSED (2026-12-29): Server Vitest 20/20 (incl. GET /ready) + typecheck + tsc build, Android Gradle 94/94 across 27 suites (0 failures/errors/skipped, incl. Step9AirGapAndReleaseTest), app-debug.apk (23M), R8 app-release-unsigned.apk (5.8M)"
 ```
 
 | Step | Title | Target Screens | Status | Verified Date | Notes / Commit Ref |
@@ -355,4 +355,5 @@ last_verified_gate: "Step 8.1 Hardening Gate PASSED (2026-12-28): Server Vitest 
 | **Step 5** | Dual-Bridge Reachability Leases & Route Trace | `S8` (5-Stage Ticks), `S11` | `[~] Automated Scenario 3 Pass` | 2026-12-26 | Commit `abdcb98` — TS 15/15 (`relay.test.ts` Scenario 3 + failover), Android 68/68 (`Step5DualBridgeTest`, `FivePhoneScenario3QaTest`, `Step5ViewModelsTest`) |
 | **Step 6** | Total Blackout DTN Store-Carry-Forward | `S4`, `S6` (DTN Stats), `S8` | `[~] Automated Scenario 4 Pass (Hardened)` | 2026-12-27 | Commits `f668f32` + `4dda1dc` — TS 17/17 (`vectors.test.ts` + `relay.test.ts`), Android 75/75 (`Step6DtnSyncTest`, `FourPhoneBlackoutScenario4QaTest`, `Step6ViewModelsTest`) |
 | **Step 7** | Wi-Fi Direct Files, Thumbnails & Opus Voice | `S8`, `S11` (Chunk Resume) | `[~] Automated 2-Phone Resume Pass (Hardened)` | 2026-12-27 | Commits `20fa99e` + `bc9db1a` — TS 19/19, Android 82/82 (`TwoPhoneFileResumeQaTest`, `Step7TransferHardeningTest`), `S7-H1..S7-H6`, `S7.1-H1..S7.1-H5` |
-| **Step 8** | Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa | `S7`, `S12` | `[~] Automated Pass (Hardened)` | 2026-12-28 | Commit `e9d05c5` + Step 8.1 hardening — TS 20/20 (`GET /api/v1/directory/sync`), Android 91/91 (`Step8ResilienceTest`, `Step8ViewModelsTest`), `S8-H1..S8-H6`, `S8.1-H1..S8.1-H5`, `app-debug.apk` (24M) |
+| **Step 8** | Coded PHY, PoW Hardening, Pre-Trip Sync & LoRa | `S7`, `S12` | `[~] Automated Pass (Hardened)` | 2026-12-28 | Commits `e9d05c5` + `a2f849f` — TS 20/20, Android 91/91, `S8-H1..S8-H6`, `S8.1-H1..S8.1-H5` |
+| **Step 9** | Air-Gap QR, Sync Cursor, Docker Server & R8 Release | `S7`, `S9`, `S11` | `[~] Release Gate Passed (1.0.0-rc1)` | 2026-12-29 | TS 20/20 (`GET /ready`, Docker, schema parity), Android 94/94 (`Step9AirGapAndReleaseTest`, `MIGRATION_4_5`), R8 APK `5.8M` (`qa_step9_release_gate.sh`) |

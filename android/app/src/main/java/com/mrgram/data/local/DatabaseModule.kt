@@ -34,6 +34,7 @@ object DatabaseModule {
                 MrGramDatabase.MIGRATION_1_2,
                 MrGramDatabase.MIGRATION_2_3,
                 MrGramDatabase.MIGRATION_3_4,
+                MrGramDatabase.MIGRATION_4_5,
             )
             .build()
 

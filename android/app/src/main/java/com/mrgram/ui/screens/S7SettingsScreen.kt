@@ -138,12 +138,12 @@ class S7ViewModel @Inject constructor(
         }
     }
 
-    fun triggerPreTripOfflineSync() {
+    fun triggerPreTripOfflineSync(forceFullSync: Boolean = false) {
         if (_isPreTripSyncing.value) return
         viewModelScope.launch {
             _isPreTripSyncing.value = true
             _preTripSyncNotice.value = "Syncing directory keys…"
-            directoryRepository.preTripOfflineSync()
+            directoryRepository.preTripOfflineSync(forceFullSync = forceFullSync)
                 .onSuccess { summary ->
                     _preTripSyncNotice.value = if (summary.totalSynced == 0) {
                         "Directory up to date (0 new keys)"
@@ -341,12 +341,33 @@ fun S7SettingsScreen(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
-                Button(
-                    onClick = viewModel::triggerPreTripOfflineSync,
-                    enabled = !isSyncing,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (isSyncing) "Syncing Keys…" else "Pre-Trip Offline Sync")
+                if (config.lastDirSyncSec > 0L) {
+                    val lastSyncFmt = remember(config.lastDirSyncSec) {
+                        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                            .format(java.util.Date(config.lastDirSyncSec * 1000L))
+                    }
+                    Text(
+                        "Incremental cursor: $lastSyncFmt",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.muted,
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { viewModel.triggerPreTripOfflineSync(forceFullSync = false) },
+                        enabled = !isSyncing,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (isSyncing) "Syncing…" else if (config.lastDirSyncSec > 0L) "Sync New Keys" else "Pre-Trip Offline Sync")
+                    }
+                    if (config.lastDirSyncSec > 0L) {
+                        OutlinedButton(
+                            onClick = { viewModel.triggerPreTripOfflineSync(forceFullSync = true) },
+                            enabled = !isSyncing,
+                        ) {
+                            Text("Full")
+                        }
+                    }
                 }
                 syncNotice?.let { msg ->
                     val isErr = msg.contains("failed", ignoreCase = true) ||

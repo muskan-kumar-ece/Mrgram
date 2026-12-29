@@ -106,6 +106,7 @@ data class S9UiState(
     val myFingerprint: String = "",
     val myName: String = "",
     val pairError: String? = null,
+    val airGapNotice: String? = null,
     val isPairing: Boolean = false,
     val onlineSearchError: String? = null,
     val isSearchingOnline: Boolean = false,
@@ -156,7 +157,35 @@ class S9ViewModel @Inject constructor(
     fun submitScannedQr(rawText: String, onPaired: (String) -> Unit) {
         if (_state.value.isPairing) return
         viewModelScope.launch {
-            _state.update { it.copy(isPairing = true, pairError = null) }
+            _state.update { it.copy(isPairing = true, pairError = null, airGapNotice = null) }
+            if (com.mrgram.core.protocol.AirGapQrCodec.isPacketQrUri(rawText)) {
+                when (val res = chatRepository.ingestAirGapPacketUri(rawText)) {
+                    is com.mrgram.data.repo.AirGapIngestResult.DeliveredToMe -> {
+                        _state.update { it.copy(isPairing = false, airGapNotice = "Decrypted Air-Gap message from ${res.senderName}") }
+                        onPaired(res.chatId)
+                    }
+                    is com.mrgram.data.repo.AirGapIngestResult.ChannelDelivered -> {
+                        _state.update { it.copy(isPairing = false, airGapNotice = "Decrypted Air-Gap post for #${res.topic}") }
+                    }
+                    is com.mrgram.data.repo.AirGapIngestResult.ParkedForRelay -> {
+                        _state.update {
+                            it.copy(
+                                isPairing = false,
+                                airGapNotice = if (res.newlyParked) {
+                                    "Air-Gap QR bundle (${res.msgId.take(8)}…) parked in DTN courier queue."
+                                } else {
+                                    "Air-Gap QR bundle (${res.msgId.take(8)}…) already queued for relay."
+                                },
+                            )
+                        }
+                    }
+                    is com.mrgram.data.repo.AirGapIngestResult.Rejected -> {
+                        _state.update { it.copy(isPairing = false, pairError = res.reason) }
+                    }
+                }
+                return@launch
+            }
+
             when (val res = chatRepository.pairFromQrUri(rawText)) {
                 is QrPairResult.Success -> {
                     _state.update { it.copy(isPairing = false, pairError = null) }
@@ -190,7 +219,7 @@ class S9ViewModel @Inject constructor(
     }
 
     fun clearError() {
-        _state.update { it.copy(pairError = null, onlineSearchError = null) }
+        _state.update { it.copy(pairError = null, airGapNotice = null, onlineSearchError = null) }
     }
 }
 
@@ -237,6 +266,7 @@ fun S9QrContactScreen(
                 0 -> ScanQrTab(
                     permissionChecker = viewModel.permissionChecker,
                     pairError = state.pairError,
+                    airGapNotice = state.airGapNotice,
                     onQrDetected = { viewModel.submitScannedQr(it, onPaired) },
                     onClearError = viewModel::clearError,
                 )
@@ -310,6 +340,7 @@ private fun OnlineDirectoryTab(
 private fun ScanQrTab(
     permissionChecker: PermissionChecker,
     pairError: String?,
+    airGapNotice: String?,
     onQrDetected: (String) -> Unit,
     onClearError: () -> Unit,
 ) {
@@ -336,8 +367,8 @@ private fun ScanQrTab(
         if (!granted) deniedOnce = true
     }
 
-    LaunchedEffect(pairError) {
-        if (pairError != null) scanLocked = false
+    LaunchedEffect(pairError, airGapNotice) {
+        if (pairError != null || airGapNotice != null) scanLocked = false
     }
 
     Column(
@@ -355,14 +386,14 @@ private fun ScanQrTab(
             ) {
                 OfflineQrCameraPreview(
                     onDecoded = { text ->
-                        if (!scanLocked && text.startsWith("mrgram://v1/")) {
+                        if (!scanLocked && (text.startsWith("mrgram://v1/") || com.mrgram.core.protocol.AirGapQrCodec.isPacketQrUri(text))) {
                             scanLocked = true
                             onQrDetected(text)
                         }
                     }
                 )
             }
-            Text("Point at another MrGram phone's QR code (works 100% offline in Airplane Mode).", style = MaterialTheme.typography.bodySmall, color = ext.muted)
+            Text("Point at a MrGram Contact QR (mrgram://v1/) or Air-Gap Bundle QR (mrgram://pkt/). Works 100% offline.", style = MaterialTheme.typography.bodySmall, color = ext.muted)
         } else {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -372,7 +403,7 @@ private fun ScanQrTab(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Camera Permission Needed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Text("Allow camera access to scan a peer's offline QR code, or paste their signed mrgram://v1/ URI below.", style = MaterialTheme.typography.bodySmall, color = ext.muted)
+                    Text("Allow camera access to scan a peer's offline QR code or Air-Gap packet QR, or paste its mrgram:// URI below.", style = MaterialTheme.typography.bodySmall, color = ext.muted)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("Enable Camera") }
                         if (deniedOnce) {
@@ -388,6 +419,12 @@ private fun ScanQrTab(
             }
         }
 
+        airGapNotice?.let {
+            Surface(color = ext.successSoft, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(it, color = ext.success, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+            }
+        }
+
         pairError?.let {
             Surface(color = ext.dangerSoft, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Text(it, color = ext.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
@@ -400,7 +437,7 @@ private fun ScanQrTab(
                 manualUri = it
                 onClearError()
             },
-            label = { Text("Paste mrgram://v1/... URI (optional)") },
+            label = { Text("Paste mrgram://v1/... or mrgram://pkt/... URI") },
             modifier = Modifier.fillMaxWidth(),
             maxLines = 3,
         )
@@ -586,7 +623,7 @@ private fun extractTightYPlane(
     return out
 }
 
-private fun generateQrBitmap(content: String, sizePx: Int): Bitmap {
+internal fun generateQrBitmap(content: String, sizePx: Int): Bitmap {
     val hints = mapOf(
         EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
         EncodeHintType.MARGIN to 2,

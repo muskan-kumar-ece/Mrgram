@@ -74,6 +74,13 @@ class IdentityRepository @Inject constructor(
         identityDao.setBackupConfirmed(true)
     }
 
+    suspend fun updateHandle(handle: String) {
+        val clean = handle.trim().trimStart('@').lowercase()
+        if (clean.isNotEmpty()) {
+            identityDao.updateHandle(clean)
+        }
+    }
+
     suspend fun buildSignedQrUri(): String {
         val identity = identityDao.getIdentity() ?: error("Identity not created yet")
         val secrets = secretVault.loadSecrets() ?: error("Private keys missing from vault")

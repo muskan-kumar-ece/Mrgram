@@ -36,6 +36,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -132,6 +133,25 @@ class S11ViewModel @Inject constructor(
     private val _retryNotice = MutableStateFlow<String?>(null)
     val retryNotice: StateFlow<String?> = _retryNotice.asStateFlow()
 
+    private val _airGapQrUri = MutableStateFlow<String?>(null)
+    val airGapQrUri: StateFlow<String?> = _airGapQrUri.asStateFlow()
+
+    private val _airGapQrError = MutableStateFlow<String?>(null)
+    val airGapQrError: StateFlow<String?> = _airGapQrError.asStateFlow()
+
+    fun generateAirGapQr() {
+        _airGapQrError.value = null
+        viewModelScope.launch {
+            chatRepository.exportAirGapQrUri(msgId)
+                .onSuccess { uri -> _airGapQrUri.value = uri }
+                .onFailure { err -> _airGapQrError.value = err.message ?: "Unable to export Air-Gap QR" }
+        }
+    }
+
+    fun dismissAirGapQr() {
+        _airGapQrUri.value = null
+    }
+
     fun retryDelivery() {
         if (_retrying.value) return
         _retrying.value = true
@@ -190,6 +210,8 @@ fun S11RouteTraceSheet(
     val canRetry by viewModel.canRetry.collectAsState()
     val retrying by viewModel.retrying.collectAsState()
     val retryNotice by viewModel.retryNotice.collectAsState()
+    val airGapQrUri by viewModel.airGapQrUri.collectAsState()
+    val airGapQrError by viewModel.airGapQrError.collectAsState()
     val ext = MrGramTheme.colors
 
     Scaffold(
@@ -405,7 +427,7 @@ fun S11RouteTraceSheet(
 
             if (canRetry) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = viewModel::retryDelivery,
                             enabled = !retrying,
@@ -414,13 +436,53 @@ fun S11RouteTraceSheet(
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text("  Retry Delivery Now", fontWeight = FontWeight.Bold)
                         }
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = viewModel::generateAirGapQr,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Show Zero-RF Air-Gap QR Bundle", fontWeight = FontWeight.Bold)
+                        }
                         retryNotice?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        airGapQrError?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = ext.danger)
                         }
                     }
                 }
             }
         }
+    }
+
+    airGapQrUri?.let { uri ->
+        val qrBitmap = androidx.compose.runtime.remember(uri) {
+            runCatching { generateQrBitmap(uri, 560) }.getOrNull()
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = viewModel::dismissAirGapQr,
+            title = { Text("Zero-RF Air-Gap QR Bundle", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (qrBitmap != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = qrBitmap.asImageBitmap(),
+                            contentDescription = "Air-Gap Encrypted Packet QR",
+                            modifier = Modifier.size(240.dp),
+                        )
+                    }
+                    Text(
+                        "Any MrGram phone can scan this on S9 (Scan QR) to carry this E2EE bundle out of a total RF blackout.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.muted,
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = viewModel::dismissAirGapQr) {
+                    Text("Close")
+                }
+            },
+        )
     }
 }
 

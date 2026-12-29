@@ -56,6 +56,7 @@ data class DirectoryProfile(
     val ed25519Pub: String,
     val x25519Pub: String,
     val sig: String = "",
+    val updatedAt: Long = 0L,
 )
 
 @Singleton
@@ -479,6 +480,7 @@ class CloudRelayClient @Inject constructor(
         ed25519Pub = entry.getString("ed25519Pub"),
         x25519Pub = entry.getString("x25519Pub"),
         sig = entry.optString("sig", ""),
+        updatedAt = entry.optLong("updatedAt", 0L),
     )
 
     companion object {

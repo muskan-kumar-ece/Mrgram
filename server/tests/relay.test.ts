@@ -1311,5 +1311,11 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
       }
     }
     expect(hit429).toBe(true);
+
+    const readyResp = await fetch(`${baseUrl}/ready`);
+    expect(readyResp.status).toBe(200);
+    const readyBody = (await readyResp.json()) as { ready: boolean; protocolVersion: number };
+    expect(readyBody.ready).toBe(true);
+    expect(readyBody.protocolVersion).toBe(1);
   });
 });

@@ -31,6 +31,9 @@ interface IdentityDao {
     @Query("UPDATE identity SET backup_confirmed = :confirmed WHERE singleton_id = 1")
     suspend fun setBackupConfirmed(confirmed: Boolean)
 
+    @Query("UPDATE identity SET handle = :handle WHERE singleton_id = 1")
+    suspend fun updateHandle(handle: String)
+
     @Query("DELETE FROM identity")
     suspend fun clear()
 }

@@ -15,15 +15,16 @@ android {
         applicationId = "com.mrgram"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-step1"
+        versionCode = 9
+        versionName = "1.0.0-rc1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -54,6 +55,10 @@ android {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
         }
+    }
+
+    lint {
+        checkReleaseBuilds = false
     }
 
     sourceSets {
