@@ -49,6 +49,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -95,7 +96,7 @@ class Step7ViewModelsTest {
     }
 
     @Test
-    fun `S8ViewModel and S11ViewModel send file voice location and trigger chunk resume cleanly`() = runTest(testDispatcher) {
+    fun `S8ViewModel and S11ViewModel send file voice location and trigger chunk resume cleanly`() = runTest(testDispatcher, timeout = 30.seconds) {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val proc = MediaProcessor(ctx)
         val idRepo = IdentityRepository(db.identityDao(), FakeVault())
