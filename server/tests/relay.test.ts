@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import net from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createRelayServer, RelayServerInstance } from '../src/index.js';
 import { MessageDispatcher } from '../src/dispatch/MessageDispatcher.js';
 import { MinimalRespClient, RedisCommandClient, RedisLeaseStore } from '../src/leases/RedisLeaseStore.js';
 import { InMemoryMailboxStore } from '../src/mailbox/PostgresMailbox.js';
-import { FcmNotifier } from '../src/push/FcmNotifier.js';
+import { FcmNotifier, InMemoryFcmTokenStore, PostgresFcmTokenStore } from '../src/push/FcmNotifier.js';
 import { SocketManager } from '../src/ws/SocketManager.js';
 import {
   encodeMrGramPacket,
@@ -1345,4 +1345,213 @@ describe('MrGram Cloud Relay Server (Scenario 2)', () => {
     expect(degradedBody.ready).toBe(false);
     server.leaseStore.ping = origPing;
   });
+
+  it('Step 10: FcmNotifier persists tokens across instances, enforces HTTP timeout, and purges unregistered tokens', async () => {
+    const store = new InMemoryFcmTokenStore();
+    const notifier1 = new FcmNotifier('test-proj', 'test-token', store, 120);
+    const routingHex = 'AB'.repeat(16);
+    await notifier1.registerToken(routingHex, 'fcm-device-abc');
+
+    // New FcmNotifier instance backed by the same FcmTokenStore retains registration
+    const notifier2 = new FcmNotifier('test-proj', 'test-token', store, 120);
+    expect(await store.getToken(routingHex)).toBe('fcm-device-abc');
+
+    let callNum = 0;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      callNum += 1;
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      if (callNum === 1) {
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      }
+      if (callNum === 2) {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')));
+        });
+      }
+      if (callNum === 3) {
+        return Promise.resolve(new Response('{}', { status: 410 }));
+      }
+      return Promise.resolve(
+        new Response('{"error":{"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}', { status: 400 }),
+      );
+    });
+
+    try {
+      expect(await notifier2.notifyMailboxPending(routingHex.toLowerCase(), 'cc'.repeat(16))).toBe(true);
+      expect(await store.getToken(routingHex)).toBe('fcm-device-abc');
+
+      // Timeout returns false safely without deleting the valid token
+      expect(await notifier2.notifyMailboxPending(routingHex, 'cc'.repeat(16))).toBe(false);
+      expect(await store.getToken(routingHex)).toBe('fcm-device-abc');
+
+      // HTTP 410 GONE prunes the dead token
+      expect(await notifier2.notifyMailboxPending(routingHex, 'cc'.repeat(16))).toBe(false);
+      expect(await store.getToken(routingHex)).toBeUndefined();
+
+      // Re-register and verify HTTP 400 UNREGISTERED also prunes the token
+      await notifier2.registerToken(routingHex, 'fcm-device-def');
+      expect(await notifier2.notifyMailboxPending(routingHex, 'dd'.repeat(16))).toBe(false);
+      expect(await store.getToken(routingHex)).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('Step 10: SocketManager bounds unauthenticated sessions and prunes stale handshakes', () => {
+    const sm = new SocketManager(900, { maxTotalSessions: 3, maxUnauthenticatedSessions: 2 });
+    const mkSocket = () =>
+      ({
+        readyState: 1,
+        send: vi.fn(),
+        close: vi.fn(),
+      }) as unknown as WebSocket & { close: ReturnType<typeof vi.fn> };
+
+    const ws1 = mkSocket();
+    const ws2 = mkSocket();
+    const ws3 = mkSocket();
+
+    const s1 = sm.tryCreateSession(ws1, 1_000);
+    const s2 = sm.tryCreateSession(ws2, 5_000);
+    const s3Rejected = sm.tryCreateSession(ws3, 6_000);
+
+    expect(s1).not.toBeNull();
+    expect(s2).not.toBeNull();
+    expect(s3Rejected).toBeNull();
+    expect(sm.stats().unauthenticatedConnections).toBe(2);
+
+    // At t=16_500 with 15_000ms auth timeout: s1 (age 15_500ms) expires, s2 (age 11_500ms) stays
+    const pruned = sm.pruneStaleUnauthenticated(16_500, 15_000);
+    expect(pruned).toBe(1);
+    expect(ws1.close).toHaveBeenCalledWith(4002, 'Authentication timeout');
+    expect(ws2.close).not.toHaveBeenCalled();
+    expect(sm.stats().unauthenticatedConnections).toBe(1);
+
+    // Slot freed for a new connection
+    expect(sm.tryCreateSession(ws3, 16_600)).not.toBeNull();
+  });
+
+  it('Step 10: Directory register and lookup enforce per-IP rate limits with HTTP 429', async () => {
+    const server = await createRelayServer({ host: '127.0.0.1', port: 0 });
+    try {
+      const address = await server.start();
+      const baseUrl = address.replace('ws://', 'http://');
+
+      let registerHit429 = false;
+      for (let i = 0; i < 15; i++) {
+        const r = await fetch(`${baseUrl}/api/v1/directory/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        if (r.status === 429) {
+          registerHit429 = true;
+          break;
+        }
+      }
+      expect(registerHit429).toBe(true);
+
+      let lookupHit429 = false;
+      for (let i = 0; i < 65; i++) {
+        const r = await fetch(`${baseUrl}/api/v1/directory/lookup?handle=unknown_user`);
+        if (r.status === 429) {
+          lookupHit429 = true;
+          break;
+        }
+      }
+      expect(lookupHit429).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('S10.1-H1: Live /ws rejects overflow with 4008 and closes unauthenticated PING-spammers with 4002', async () => {
+    const server = await createRelayServer({
+      host: '127.0.0.1',
+      port: 0,
+      wsMaxTotalSessions: 4,
+      wsMaxUnauthenticatedSessions: 1,
+      wsAuthTimeoutMs: 140,
+    });
+    try {
+      const address = await server.start();
+      const wsUrl = `${address.replace('http://', 'ws://')}/ws`;
+
+      const client1 = await connectWs(wsUrl);
+      const challenge = await client1.nextMsg();
+      expect(challenge.type).toBe('AUTH_CHALLENGE');
+
+      // Second unauthenticated client hits wsMaxUnauthenticatedSessions=1 and closes with 4008
+      const client2Closed = await new Promise<{ code: number; msgs: Record<string, unknown>[] }>((resolve, reject) => {
+        const ws2 = new WebSocket(wsUrl);
+        const msgs: Record<string, unknown>[] = [];
+        const timer = setTimeout(() => reject(new Error('ws2 did not close with 4008')), 3000);
+        ws2.on('message', (d) => msgs.push(JSON.parse(d.toString()) as Record<string, unknown>));
+        ws2.once('close', (code) => {
+          clearTimeout(timer);
+          resolve({ code, msgs });
+        });
+        ws2.once('error', reject);
+      });
+      expect(client2Closed.code).toBe(4008);
+      expect(client2Closed.msgs[0]?.type).toBe('ERROR');
+
+      // Sending unauthenticated PING keepalives must NOT extend client1's auth deadline
+      const client1CloseCode = await new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('ws1 did not time out with 4002')), 3000);
+        const pingInterval = setInterval(() => {
+          if (client1.ws.readyState === WebSocket.OPEN) {
+            client1.ws.send(JSON.stringify({ type: 'PING' }));
+          }
+        }, 40);
+        client1.ws.once('close', (code) => {
+          clearInterval(pingInterval);
+          clearTimeout(timer);
+          resolve(code);
+        });
+      });
+      expect(client1CloseCode).toBe(4002);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('S10.1-H2: PostgresFcmTokenStore parameterizes SQL cleanly and FcmNotifier isolates store errors', async () => {
+    const queries: Array<{ text: string; values?: unknown[] }> = [];
+    const mockPool = {
+      async query(text: string, values?: unknown[]) {
+        queries.push({ text, values });
+        if (text.includes('SELECT fcm_token FROM fcm_tokens')) {
+          return { rows: [{ fcm_token: 'pg-token-xyz' }], rowCount: 1 };
+        }
+        if (text.includes('DELETE FROM fcm_tokens')) {
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
+      },
+    } as unknown as import('pg').Pool;
+
+    const pgStore = new PostgresFcmTokenStore(mockPool);
+    await pgStore.init();
+    await pgStore.upsertToken('AA'.repeat(16), 'pg-token-xyz', 1_700_000_000);
+    expect(await pgStore.getToken('AA'.repeat(16))).toBe('pg-token-xyz');
+    expect(await pgStore.deleteToken('AA'.repeat(16))).toBe(true);
+
+    expect(queries.some((q) => q.text.includes('CREATE TABLE IF NOT EXISTS fcm_tokens'))).toBe(true);
+    expect(queries.some((q) => q.text.includes('INSERT INTO fcm_tokens'))).toBe(true);
+
+    const failingStore = {
+      async init() {},
+      async upsertToken() {},
+      async getToken() {
+        throw new Error('Simulated Postgres outage');
+      },
+      async deleteToken() {
+        return false;
+      },
+    };
+    const resilientNotifier = new FcmNotifier('proj', 'secret', failingStore, 100);
+    await expect(resilientNotifier.notifyMailboxPending('bb'.repeat(16), 'cc'.repeat(16))).resolves.toBe(false);
+  });
 });
+
+

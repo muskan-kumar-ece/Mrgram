@@ -1,7 +1,11 @@
 package com.mrgram.ui.screens
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -28,8 +32,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.InsertDriveFile
@@ -74,6 +80,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mrgram.core.protocol.ChunkBitmap
+import com.mrgram.core.protocol.LocationPinUtils
 import com.mrgram.core.protocol.MediaKind
 import com.mrgram.core.protocol.StructuredMediaCodec
 import com.mrgram.daemon.DeviceTelemetryProvider
@@ -90,6 +97,7 @@ import com.mrgram.ui.components.DeliveryStatusBadge
 import com.mrgram.ui.theme.MrGramTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -705,25 +713,105 @@ private fun MessageBubble(
                     }
 
                     MediaKind.LOCATION -> {
+                        val context = LocalContext.current
                         val loc = remember(message.bodyOrMediaRef) {
                             StructuredMediaCodec.decodeLocationOrNull(message.bodyOrMediaRef)
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Default.LocationOn, contentDescription = null, tint = fgColor, modifier = Modifier.size(18.dp))
-                            Column {
-                                Text(
-                                    text = loc?.label?.ifBlank { "Location Pin" } ?: "Location Pin",
-                                    color = fgColor,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (loc != null) {
+                        var actionHint by remember(message.msgId) { mutableStateOf<String?>(null) }
+                        LaunchedEffect(actionHint) {
+                            if (actionHint != null) {
+                                delay(2_500L)
+                                actionHint = null
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Default.LocationOn, contentDescription = null, tint = fgColor, modifier = Modifier.size(18.dp))
+                                Column {
                                     Text(
-                                        text = String.format(Locale.US, "%.5f, %.5f (±%dm)", loc.latitude, loc.longitude, loc.accuracyMeters),
-                                        color = subColor,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
+                                        text = loc?.label?.ifBlank { "Location Pin" } ?: "Location Pin",
+                                        color = fgColor,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
+                                    if (loc != null) {
+                                        Text(
+                                            text = String.format(Locale.US, "%.5f, %.5f (±%dm)", loc.latitude, loc.longitude, loc.accuracyMeters),
+                                            color = subColor,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                        )
+                                    }
+                                }
+                            }
+                            if (loc != null && LocationPinUtils.isValidCoordinate(loc.latitude, loc.longitude)) {
+                                val chipBg = if (isOutbound) {
+                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Surface(
+                                        color = chipBg,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.clickable {
+                                            val uriString = LocationPinUtils.buildGeoUriOrNull(
+                                                latitude = loc.latitude,
+                                                longitude = loc.longitude,
+                                                label = loc.label,
+                                            )
+                                            if (uriString == null) {
+                                                actionHint = "Invalid coordinates"
+                                                return@clickable
+                                            }
+                                            val mapIntent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
+                                                if (context !is android.app.Activity) {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            }
+                                            try {
+                                                context.startActivity(mapIntent)
+                                                actionHint = null
+                                            } catch (_: ActivityNotFoundException) {
+                                                actionHint = "No offline map app installed"
+                                            }
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = fgColor, modifier = Modifier.size(13.dp))
+                                            Text("Open Map", color = fgColor, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                    Surface(
+                                        color = chipBg,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.clickable {
+                                            val coords = LocationPinUtils.formatShareCoordinates(loc.latitude, loc.longitude)
+                                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            if (cb != null) {
+                                                cb.setPrimaryClip(ClipData.newPlainText("MrGram Location", coords))
+                                                actionHint = "Copied $coords"
+                                            } else {
+                                                actionHint = "Clipboard unavailable"
+                                            }
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = fgColor, modifier = Modifier.size(13.dp))
+                                            Text("Copy", color = fgColor, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                                actionHint?.let { hint ->
+                                    Text(hint, color = subColor, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }

@@ -10,7 +10,13 @@ import {
 } from './dispatch/MessageDispatcher.js';
 import { InMemoryLeaseStore, LeaseStore, RedisLeaseStore } from './leases/RedisLeaseStore.js';
 import { InMemoryMailboxStore, MailboxStore, PostgresMailbox } from './mailbox/PostgresMailbox.js';
-import { FcmNotifier, PushNotifier } from './push/FcmNotifier.js';
+import {
+  FcmNotifier,
+  FcmTokenStore,
+  InMemoryFcmTokenStore,
+  PostgresFcmTokenStore,
+  PushNotifier,
+} from './push/FcmNotifier.js';
 import {
   DirectoryStore,
   InMemoryDirectoryStore,
@@ -45,13 +51,20 @@ export async function createRelayServer(
   const leaseStore: LeaseStore = config.redisUrl
     ? new RedisLeaseStore(config.redisUrl, config.leaseTtlSec)
     : new InMemoryLeaseStore(config.leaseTtlSec);
+  const fcmTokenStore: FcmTokenStore = pool
+    ? new PostgresFcmTokenStore(pool)
+    : new InMemoryFcmTokenStore();
 
   await mailboxStore.init();
   await directoryStore.init();
   await leaseStore.init();
+  await fcmTokenStore.init();
 
-  const socketManager = new SocketManager(config.originBridgeTtlSec);
-  const pushNotifier = new FcmNotifier(config.fcmProjectId, config.fcmAccessToken);
+  const socketManager = new SocketManager(config.originBridgeTtlSec, {
+    maxTotalSessions: config.wsMaxTotalSessions,
+    maxUnauthenticatedSessions: config.wsMaxUnauthenticatedSessions,
+  });
+  const pushNotifier = new FcmNotifier(config.fcmProjectId, config.fcmAccessToken, fcmTokenStore);
   const dispatcher = new MessageDispatcher(
     socketManager,
     mailboxStore,
@@ -70,7 +83,16 @@ export async function createRelayServer(
   registerDirectoryRoutes(app, directoryStore, socketManager);
 
   app.get('/ws', { websocket: true }, (socket) => {
-    const session = socketManager.createSession(socket);
+    const session = socketManager.tryCreateSession(socket);
+    if (!session) {
+      try {
+        socket.send(JSON.stringify({ type: 'ERROR', error: 'Server session limit reached' }));
+      } catch {
+        // Ignore send errors before closing
+      }
+      socket.close(4008, 'Server session limit reached');
+      return;
+    }
 
     socket.on('message', async (raw) => {
       let msg: Record<string, unknown>;
@@ -81,10 +103,12 @@ export async function createRelayServer(
         return;
       }
 
-      session.lastSeenMs = Date.now();
       const type = String(msg.type ?? '');
 
       if (type === 'PING') {
+        if (session.authenticated) {
+          session.lastSeenMs = Date.now();
+        }
         socketManager.sendJson(session, { type: 'PONG', serverTimeSec: Math.floor(Date.now() / 1000) });
         return;
       }
@@ -96,6 +120,7 @@ export async function createRelayServer(
           socket.close(4001, res.error ?? 'Authentication failed');
           return;
         }
+        session.lastSeenMs = Date.now();
         if (session.serverRoutingToken && session.ed25519PubHex) {
           await leaseStore.registerPubKey(session.serverRoutingToken, session.ed25519PubHex);
         }
@@ -117,6 +142,8 @@ export async function createRelayServer(
         socketManager.sendJson(session, { type: 'ERROR', error: 'Authenticate first via AUTH_RESPONSE' });
         return;
       }
+
+      session.lastSeenMs = Date.now();
 
       switch (type) {
         case 'SUBSCRIBE_TAGS': {
@@ -250,6 +277,12 @@ export async function createRelayServer(
   }, 60_000);
   pruneTimer.unref();
 
+  const authIntervalMs = Math.min(15_000, Math.max(50, Math.floor(config.wsAuthTimeoutMs / 2)));
+  const authPruneTimer = setInterval(() => {
+    socketManager.pruneStaleUnauthenticated(Date.now(), config.wsAuthTimeoutMs);
+  }, authIntervalMs);
+  authPruneTimer.unref();
+
   return {
     app,
     socketManager,
@@ -264,6 +297,7 @@ export async function createRelayServer(
     },
     async close(): Promise<void> {
       clearInterval(pruneTimer);
+      clearInterval(authPruneTimer);
       dispatcher.close();
       await app.close();
       await leaseStore.close();

@@ -11,6 +11,9 @@ export interface ServerConfig {
   leaseTtlSec: number;
   bridgeDeliverTimeoutMs: number;
   tagBindingTtlSec: number;
+  wsMaxTotalSessions: number;
+  wsMaxUnauthenticatedSessions: number;
+  wsAuthTimeoutMs: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -27,5 +30,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     leaseTtlSec: Number(env.LEASE_TTL_SEC ?? 600),
     bridgeDeliverTimeoutMs: Number(env.BRIDGE_DELIVER_TIMEOUT_MS ?? 15_000),
     tagBindingTtlSec: Number(env.TAG_BINDING_TTL_SEC ?? 48 * 3600),
+    wsMaxTotalSessions: Number(env.WS_MAX_TOTAL_SESSIONS ?? 10_000),
+    wsMaxUnauthenticatedSessions: Number(env.WS_MAX_UNAUTH_SESSIONS ?? 2_000),
+    wsAuthTimeoutMs: Number(env.WS_AUTH_TIMEOUT_MS ?? 15_000),
   };
 }

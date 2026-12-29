@@ -191,38 +191,49 @@ interface RegisterBody {
 
 const SYNC_RATE_WINDOW_MS = 60_000;
 const SYNC_MAX_REQS_PER_WINDOW = 30;
-const SYNC_MAX_TRACKED_IPS = 10_000;
+const REGISTER_MAX_REQS_PER_WINDOW = 10;
+const LOOKUP_MAX_REQS_PER_WINDOW = 60;
+const RATE_MAX_TRACKED_IPS = 10_000;
+
+function createIpRateLimiter(
+  windowMs: number,
+  maxReqsPerWindow: number,
+  maxTrackedIps: number = RATE_MAX_TRACKED_IPS,
+): (ip: string, nowMs: number) => boolean {
+  const buckets = new Map<string, { windowStartMs: number; count: number }>();
+  return (ip: string, nowMs: number): boolean => {
+    if (buckets.size >= maxTrackedIps) {
+      for (const [key, bucket] of buckets.entries()) {
+        if (nowMs - bucket.windowStartMs >= windowMs) {
+          buckets.delete(key);
+        }
+      }
+      if (buckets.size >= maxTrackedIps) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey !== undefined) buckets.delete(oldestKey);
+      }
+    }
+    const existing = buckets.get(ip);
+    if (!existing || nowMs - existing.windowStartMs >= windowMs) {
+      buckets.set(ip, { windowStartMs: nowMs, count: 1 });
+      return true;
+    }
+    if (existing.count >= maxReqsPerWindow) {
+      return false;
+    }
+    existing.count += 1;
+    return true;
+  };
+}
 
 export function registerDirectoryRoutes(
   app: FastifyInstance,
   directoryStore: DirectoryStore,
   socketManager: SocketManager,
 ): void {
-  const syncRateBuckets = new Map<string, { windowStartMs: number; count: number }>();
-
-  const allowSyncIp = (ip: string, nowMs: number): boolean => {
-    if (syncRateBuckets.size >= SYNC_MAX_TRACKED_IPS) {
-      for (const [key, bucket] of syncRateBuckets.entries()) {
-        if (nowMs - bucket.windowStartMs >= SYNC_RATE_WINDOW_MS) {
-          syncRateBuckets.delete(key);
-        }
-      }
-      if (syncRateBuckets.size >= SYNC_MAX_TRACKED_IPS) {
-        const oldestKey = syncRateBuckets.keys().next().value;
-        if (oldestKey !== undefined) syncRateBuckets.delete(oldestKey);
-      }
-    }
-    const existing = syncRateBuckets.get(ip);
-    if (!existing || nowMs - existing.windowStartMs >= SYNC_RATE_WINDOW_MS) {
-      syncRateBuckets.set(ip, { windowStartMs: nowMs, count: 1 });
-      return true;
-    }
-    if (existing.count >= SYNC_MAX_REQS_PER_WINDOW) {
-      return false;
-    }
-    existing.count += 1;
-    return true;
-  };
+  const allowSyncIp = createIpRateLimiter(SYNC_RATE_WINDOW_MS, SYNC_MAX_REQS_PER_WINDOW);
+  const allowRegisterIp = createIpRateLimiter(SYNC_RATE_WINDOW_MS, REGISTER_MAX_REQS_PER_WINDOW);
+  const allowLookupIp = createIpRateLimiter(SYNC_RATE_WINDOW_MS, LOOKUP_MAX_REQS_PER_WINDOW);
 
   app.get('/health', async () => ({
     ok: true,
@@ -231,6 +242,10 @@ export function registerDirectoryRoutes(
   }));
 
   app.post<{ Body: RegisterBody }>('/api/v1/directory/register', async (req, reply) => {
+    const clientIp = req.ip || 'unknown';
+    if (!allowRegisterIp(clientIp, Date.now())) {
+      return reply.code(429).send({ error: 'Directory register rate limit exceeded (max 10 req/min)' });
+    }
     const body = req.body;
     if (!body || !body.handle || !body.ed25519Pub || !body.x25519Pub || !body.sig) {
       return reply.code(400).send({ error: 'Missing required registration fields' });
@@ -303,6 +318,10 @@ export function registerDirectoryRoutes(
   app.get<{ Querystring: { handle?: string; token?: string } }>(
     '/api/v1/directory/lookup',
     async (req, reply) => {
+      const clientIp = req.ip || 'unknown';
+      if (!allowLookupIp(clientIp, Date.now())) {
+        return reply.code(429).send({ error: 'Directory lookup rate limit exceeded (max 60 req/min)' });
+      }
       const { handle, token } = req.query;
       if (!handle && !token) {
         return reply.code(400).send({ error: 'Specify handle or token query parameter' });

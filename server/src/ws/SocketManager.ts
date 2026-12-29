@@ -19,6 +19,7 @@ export interface ClientSession {
   bridgeActive: boolean;
   bridgeAcceptsFiles: boolean;
   subscribedTags: Set<string>;
+  createdAtMs: number;
   lastSeenMs: number;
 }
 
@@ -40,6 +41,11 @@ interface OriginBridgeEntry {
   expiresAtSec: number;
 }
 
+export interface SocketManagerOptions {
+  maxTotalSessions?: number;
+  maxUnauthenticatedSessions?: number;
+}
+
 const GW_ID_REGEX = /^[a-zA-Z0-9_-]{3,48}$/;
 
 export class SocketManager {
@@ -49,8 +55,37 @@ export class SocketManager {
   private readonly subscribersByTag = new Map<string, Set<ClientSession>>();
   private readonly bridgeByGwId = new Map<string, ClientSession>();
   private readonly originBridgeByMsgId = new Map<string, OriginBridgeEntry>();
+  private readonly maxTotalSessions: number;
+  private readonly maxUnauthenticatedSessions: number;
 
-  constructor(private readonly originBridgeTtlSec: number = 900) {}
+  constructor(
+    private readonly originBridgeTtlSec: number = 900,
+    options: SocketManagerOptions = {},
+  ) {
+    this.maxTotalSessions = Math.max(1, options.maxTotalSessions ?? 10_000);
+    this.maxUnauthenticatedSessions = Math.max(1, options.maxUnauthenticatedSessions ?? 2_000);
+  }
+
+  canAcceptSession(): { ok: boolean; reason?: string } {
+    if (this.allSessions.size >= this.maxTotalSessions) {
+      return { ok: false, reason: 'Server total WebSocket session cap reached' };
+    }
+    let unauthenticatedCount = 0;
+    for (const s of this.allSessions) {
+      if (!s.authenticated) unauthenticatedCount++;
+    }
+    if (unauthenticatedCount >= this.maxUnauthenticatedSessions) {
+      return { ok: false, reason: 'Server unauthenticated WebSocket session cap reached' };
+    }
+    return { ok: true };
+  }
+
+  tryCreateSession(socket: WebSocket, nowMs: number = Date.now()): ClientSession | null {
+    if (!this.canAcceptSession().ok) {
+      return null;
+    }
+    return this.createSession(socket, nowMs);
+  }
 
   createSession(socket: WebSocket, nowMs: number = Date.now()): ClientSession {
     const session: ClientSession = {
@@ -64,6 +99,7 @@ export class SocketManager {
       bridgeActive: false,
       bridgeAcceptsFiles: false,
       subscribedTags: new Set(),
+      createdAtMs: nowMs,
       lastSeenMs: nowMs,
     };
     this.allSessions.add(session);
@@ -258,6 +294,26 @@ export class SocketManager {
     }
   }
 
+  pruneStaleUnauthenticated(nowMs: number = Date.now(), authTimeoutMs: number = 15_000): number {
+    const stale: ClientSession[] = [];
+    for (const s of this.allSessions) {
+      if (!s.authenticated && nowMs - s.createdAtMs >= authTimeoutMs) {
+        stale.push(s);
+      }
+    }
+    for (const s of stale) {
+      this.removeSession(s);
+      if (s.socket.readyState === 0 || s.socket.readyState === 1) {
+        try {
+          s.socket.close(4002, 'Authentication timeout');
+        } catch {
+          // Ignore close errors on terminating socket
+        }
+      }
+    }
+    return stale.length;
+  }
+
   removeSession(session: ClientSession): void {
     this.allSessions.delete(session);
     this.sessionById.delete(session.id);
@@ -287,13 +343,23 @@ export class SocketManager {
     return true;
   }
 
-  stats(): { authenticatedConnections: number; activeBridges: number; subscribedTags: number } {
+  stats(): {
+    authenticatedConnections: number;
+    unauthenticatedConnections: number;
+    activeBridges: number;
+    subscribedTags: number;
+  } {
     let authenticatedConnections = 0;
+    let unauthenticatedConnections = 0;
     for (const s of this.allSessions) {
-      if (s.authenticated && s.socket.readyState === 1) authenticatedConnections++;
+      if (s.socket.readyState === 1) {
+        if (s.authenticated) authenticatedConnections++;
+        else unauthenticatedConnections++;
+      }
     }
     return {
       authenticatedConnections,
+      unauthenticatedConnections,
       activeBridges: this.bridgeByGwId.size,
       subscribedTags: this.subscribersByTag.size,
     };

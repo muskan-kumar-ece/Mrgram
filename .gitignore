@@ -11,6 +11,7 @@
 
 # Local config & secrets
 android/local.properties
+android/keystore.properties
 *.keystore
 *.jks
 .env

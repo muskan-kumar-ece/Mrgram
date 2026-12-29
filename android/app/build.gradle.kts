@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -15,16 +17,64 @@ android {
         applicationId = "com.mrgram"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.0-rc1"
+        versionCode = 10
+        versionName = "1.0.0-rc2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = Properties().apply {
+        if (keystorePropsFile.isFile) {
+            keystorePropsFile.inputStream().use { load(it) }
+        }
+    }
+    val releaseStorePath = System.getenv("MRGRAM_KEYSTORE_PATH")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: keystoreProps.getProperty("storeFile")?.trim()?.takeIf { it.isNotEmpty() }
+    val releaseStorePassword = System.getenv("MRGRAM_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() }
+        ?: keystoreProps.getProperty("storePassword")?.takeIf { it.isNotEmpty() }
+    val releaseKeyAlias = System.getenv("MRGRAM_KEY_ALIAS")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: keystoreProps.getProperty("keyAlias")?.trim()?.takeIf { it.isNotEmpty() }
+    val releaseKeyPassword = System.getenv("MRGRAM_KEY_PASSWORD")?.takeIf { it.isNotEmpty() }
+        ?: keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotEmpty() }
+    val releaseStoreFile = releaseStorePath?.let { path ->
+        file(path).takeIf { it.isFile } ?: rootProject.file(path).takeIf { it.isFile }
+    }
+    val anySigningConfigured = keystorePropsFile.isFile ||
+        releaseStorePath != null ||
+        releaseStorePassword != null ||
+        releaseKeyAlias != null ||
+        releaseKeyPassword != null
+    if (anySigningConfigured) {
+        if (releaseStorePath == null || releaseStorePassword == null || releaseKeyAlias == null || releaseKeyPassword == null) {
+            throw GradleException(
+                "Incomplete release signing configuration: supply MRGRAM_KEYSTORE_PATH/PASSWORD/ALIAS/KEY_PASSWORD or all fields in android/keystore.properties."
+            )
+        }
+        if (releaseStoreFile == null) {
+            throw GradleException("Release keystore file not found at '$releaseStorePath'.")
+        }
+    }
+    val hasReleaseSigning = anySigningConfigured && releaseStoreFile != null
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
