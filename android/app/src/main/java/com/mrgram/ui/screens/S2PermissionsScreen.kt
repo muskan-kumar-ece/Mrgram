@@ -222,15 +222,12 @@ private fun PermissionCard(
     onRequest: () -> Unit,
 ) {
     val ext = MrGramTheme.colors
-    val pillBg = when {
-        granted -> ext.successSoft
-        isRequired -> ext.dangerSoft
-        else -> ext.warningSoft
-    }
+    val pillBg = if (!granted && isRequired) ext.dangerSoft else ext.primarySoft
+    val pillBorder = if (!granted && isRequired) ext.danger.copy(alpha = 0.4f) else ext.cardBorder
     val pillFg = when {
-        granted -> ext.success
+        granted -> MaterialTheme.colorScheme.onSurface
         isRequired -> ext.danger
-        else -> ext.warning
+        else -> ext.muted
     }
 
     Card(
@@ -246,12 +243,12 @@ private fun PermissionCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Surface(color = pillBg, shape = RoundedCornerShape(999.dp)) {
+                Surface(color = pillBg, border = BorderStroke(1.dp, pillBorder), shape = RoundedCornerShape(999.dp)) {
                     Text(
                         statusLabel,
                         color = pillFg,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }

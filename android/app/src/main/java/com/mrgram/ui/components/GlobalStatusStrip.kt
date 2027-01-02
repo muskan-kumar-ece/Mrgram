@@ -1,5 +1,6 @@
 package com.mrgram.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -60,10 +61,10 @@ fun GlobalStatusStrip(
     val holdProgress = remember { Animatable(0f) }
     var showHint by remember { mutableStateOf(false) }
 
-    val (pillBg, pillFg) = when (bannerState.tone) {
-        BannerTone.GREEN -> ext.successSoft to ext.success
-        BannerTone.AMBER -> ext.warningSoft to ext.warning
-        BannerTone.RED -> ext.dangerSoft to ext.danger
+    val dotColor = when (bannerState.tone) {
+        BannerTone.GREEN -> ext.success
+        BannerTone.AMBER -> ext.warning
+        BannerTone.RED -> ext.danger
     }
 
     LaunchedEffect(showHint) {
@@ -80,7 +81,8 @@ fun GlobalStatusStrip(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Surface(
-                color = pillBg,
+                color = ext.card,
+                border = BorderStroke(1.dp, ext.cardBorder),
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.weight(1f),
             ) {
@@ -89,12 +91,12 @@ fun GlobalStatusStrip(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(pillFg))
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
                     Text(
                         text = bannerState.text,
-                        color = pillFg,
+                        color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

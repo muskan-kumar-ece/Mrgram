@@ -156,14 +156,24 @@ fun S6RadarBridgeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Live BLE Radar", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    val (label, bg, fg) = when {
-                        !btOn -> Triple("Bluetooth Off", ext.dangerSoft, ext.danger)
-                        cloudOn -> Triple("Cloud + ${peers.size} peers", ext.successSoft, ext.success)
-                        running -> Triple("Mesh · ${peers.size} peers", ext.successSoft, ext.success)
-                        else -> Triple("Starting…", ext.warningSoft, ext.warning)
+                    val label = when {
+                        !btOn -> "Bluetooth Off"
+                        cloudOn -> "Cloud + ${peers.size} peers"
+                        running -> "Mesh · ${peers.size} peers"
+                        else -> "Starting…"
                     }
-                    Surface(color = bg, shape = RoundedCornerShape(999.dp)) {
-                        Text(label, color = fg, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                    Surface(
+                        color = if (!btOn) ext.dangerSoft else ext.primarySoft,
+                        border = BorderStroke(1.dp, if (!btOn) ext.danger.copy(alpha = 0.4f) else ext.cardBorder),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            label,
+                            color = if (!btOn) ext.danger else MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
                     }
                 }
 
@@ -222,8 +232,8 @@ fun S6RadarBridgeScreen(
                                 Text("Node #${peer.ephemeralNodeId.take(6)}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                                 Text(if (peer.isBridge) "Bridge (Internet gateway)" else "Direct 1-hop BLE", style = MaterialTheme.typography.labelSmall, color = ext.muted)
                             }
-                            Surface(color = ext.successSoft, shape = RoundedCornerShape(6.dp)) {
-                                Text("${peer.rssi} dBm", color = ext.success, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                            Surface(color = ext.primarySoft, border = BorderStroke(1.dp, ext.cardBorder), shape = RoundedCornerShape(6.dp)) {
+                                Text("${peer.rssi} dBm", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                             }
                         }
                     }
@@ -245,15 +255,25 @@ fun S6RadarBridgeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Volunteer Bridge Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    val (statusText, sBg, sFg) = when (pauseReason) {
-                        BridgePauseReason.ACTIVE -> Triple("Bridging Active", ext.successSoft, ext.success)
-                        BridgePauseReason.LOW_BATTERY -> Triple("Paused · Bat ${batteryPct}% < ${config.batteryFloorPct}%", ext.dangerSoft, ext.danger)
-                        BridgePauseReason.CELLULAR_CAP_REACHED -> Triple("Paused · Cellular Cap Hit", ext.warningSoft, ext.warning)
-                        BridgePauseReason.MODE_OFF -> Triple("Off", ext.warningSoft, ext.muted)
-                        BridgePauseReason.OFFLINE -> Triple("Waiting for Internet", ext.warningSoft, ext.warning)
+                    val (statusText, isBatDanger) = when (pauseReason) {
+                        BridgePauseReason.ACTIVE -> "Bridging Active" to false
+                        BridgePauseReason.LOW_BATTERY -> "Paused · Bat ${batteryPct}% < ${config.batteryFloorPct}%" to true
+                        BridgePauseReason.CELLULAR_CAP_REACHED -> "Paused · Cellular Cap Hit" to false
+                        BridgePauseReason.MODE_OFF -> "Off" to false
+                        BridgePauseReason.OFFLINE -> "Waiting for Internet" to false
                     }
-                    Surface(color = sBg, shape = RoundedCornerShape(999.dp)) {
-                        Text(statusText, color = sFg, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                    Surface(
+                        color = if (isBatDanger) ext.dangerSoft else ext.primarySoft,
+                        border = BorderStroke(1.dp, if (isBatDanger) ext.danger.copy(alpha = 0.4f) else ext.cardBorder),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            statusText,
+                            color = if (isBatDanger) ext.danger else MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
                     }
                 }
 

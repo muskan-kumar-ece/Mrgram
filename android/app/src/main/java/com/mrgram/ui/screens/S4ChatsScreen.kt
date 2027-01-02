@@ -220,14 +220,15 @@ private fun ChatRowCard(item: ChatListItem, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Surface(
-                    color = if (item.isDirectlyReachable) ext.successSoft else ext.warningSoft,
+                    color = ext.primarySoft,
+                    border = BorderStroke(1.dp, ext.cardBorder),
                     shape = RoundedCornerShape(6.dp),
                 ) {
                     Text(
                         text = item.reachabilityLabel,
-                        color = if (item.isDirectlyReachable) ext.success else ext.warning,
+                        color = if (item.isDirectlyReachable) MaterialTheme.colorScheme.onSurface else ext.muted,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }

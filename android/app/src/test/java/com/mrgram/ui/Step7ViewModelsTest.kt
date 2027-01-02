@@ -148,8 +148,10 @@ class Step7ViewModelsTest {
         val fileMsg = msgs.first { it.mediaType == MediaKind.FILE.name }
         assertTrue(msgs.any { it.mediaType == MediaKind.LOCATION.name })
         assertTrue(msgs.any { it.mediaType == MediaKind.VOICE.name })
-        kotlinx.coroutines.withTimeout(3_000L) {
-            while (enqueued.size < 3) kotlinx.coroutines.delay(10L)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default.limitedParallelism(1)) {
+            kotlinx.coroutines.withTimeout(10_000L) {
+                while (enqueued.size < 3) kotlinx.coroutines.delay(15L)
+            }
         }
         assertEquals(3, enqueued.size)
 

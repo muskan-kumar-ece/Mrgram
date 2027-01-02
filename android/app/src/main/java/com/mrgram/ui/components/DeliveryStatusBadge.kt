@@ -30,10 +30,10 @@ fun DeliveryStatusBadge(
     val status = DeliveryStatus.fromNameOrDefault(statusName)
     val (icon, label, tint) = when (status) {
         DeliveryStatus.QUEUED -> Triple(Icons.Default.Schedule, "Queued", ext.muted)
-        DeliveryStatus.RELAYED -> Triple(Icons.Default.Done, "Relayed", ext.warning)
-        DeliveryStatus.AT_BRIDGE -> Triple(Icons.Default.Router, "At Bridge", ext.warning)
-        DeliveryStatus.AT_SERVER -> Triple(Icons.Default.CloudDone, "At Server", MaterialTheme.colorScheme.primary)
-        DeliveryStatus.DELIVERED -> Triple(Icons.Default.DoneAll, "Delivered", ext.success)
+        DeliveryStatus.RELAYED -> Triple(Icons.Default.Done, "Relayed", ext.muted)
+        DeliveryStatus.AT_BRIDGE -> Triple(Icons.Default.Router, "At Bridge", ext.muted)
+        DeliveryStatus.AT_SERVER -> Triple(Icons.Default.CloudDone, "At Server", MaterialTheme.colorScheme.onSurface)
+        DeliveryStatus.DELIVERED -> Triple(Icons.Default.DoneAll, "Delivered", MaterialTheme.colorScheme.primary)
     }
     Row(
         modifier = modifier,

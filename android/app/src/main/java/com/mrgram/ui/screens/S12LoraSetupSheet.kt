@@ -91,15 +91,16 @@ fun S12LoraSetupSheet(
                 },
                 actions = {
                     Surface(
-                        color = if (status.connected) ext.successSoft else ext.warningSoft,
+                        color = ext.primarySoft,
+                        border = BorderStroke(1.dp, ext.cardBorder),
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.padding(end = 12.dp),
                     ) {
                         Text(
                             text = if (status.connected) "Connected" else "Standby",
-                            color = if (status.connected) ext.success else ext.warning,
+                            color = if (status.connected) MaterialTheme.colorScheme.onSurface else ext.muted,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }

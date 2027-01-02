@@ -223,12 +223,13 @@ fun S7SettingsScreen(
                     }
                 }
                 Surface(
-                    color = if (identity?.backupConfirmed == true) ext.successSoft else ext.warningSoft,
+                    color = ext.primarySoft,
+                    border = BorderStroke(1.dp, ext.cardBorder),
                     shape = RoundedCornerShape(8.dp),
                 ) {
                     Text(
-                        text = if (identity?.backupConfirmed == true) "12-word recovery backup confirmed" else "Backup not confirmed yet — save your 12 words!",
-                        color = if (identity?.backupConfirmed == true) ext.success else ext.warning,
+                        text = if (identity?.backupConfirmed == true) "12-word recovery backup confirmed" else "Backup not confirmed yet — save your 12 words",
+                        color = if (identity?.backupConfirmed == true) MaterialTheme.colorScheme.onSurface else ext.muted,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
@@ -246,12 +247,16 @@ fun S7SettingsScreen(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Cloud Relay Server", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Surface(color = if (cloudOn) ext.successSoft else ext.warningSoft, shape = RoundedCornerShape(999.dp)) {
+                    Surface(
+                        color = ext.primarySoft,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
                         Text(
                             if (cloudOn) "WSS Connected" else "Offline",
-                            color = if (cloudOn) ext.success else ext.warning,
+                            color = if (cloudOn) MaterialTheme.colorScheme.onSurface else ext.muted,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
