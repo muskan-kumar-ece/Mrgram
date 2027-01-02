@@ -371,6 +371,7 @@ class CloudRelayClient @Inject constructor(
                     .put("bridgeAcceptsFiles", desiredAcceptsFiles)
                     .put("sig", sigHex)
                 if (gwId.isNotEmpty()) resp.put("gwId", gwId)
+                FcmTokenHolder.currentToken?.takeIf { it.isNotEmpty() }?.let { resp.put("fcmToken", it) }
                 ws.sendText(resp.toString())
             }
 

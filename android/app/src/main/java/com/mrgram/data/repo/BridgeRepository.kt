@@ -16,11 +16,26 @@ class BridgeRepository @Inject constructor(
 ) {
     private val configMutex = Mutex()
 
-    fun observeConfig(): Flow<BridgeConfigEntity> =
-        bridgeConfigDao.observeConfig().map { it ?: BridgeConfigEntity() }
+    private fun upgradeLegacyServerUrl(config: BridgeConfigEntity): BridgeConfigEntity =
+        if (config.serverUrl == "http://10.0.2.2:3000" || config.serverUrl == "http://127.0.0.1:3000") {
+            config.copy(serverUrl = BridgeConfigEntity.DEFAULT_SERVER_URL)
+        } else {
+            config
+        }
 
-    suspend fun getConfig(): BridgeConfigEntity =
-        bridgeConfigDao.getConfig() ?: BridgeConfigEntity()
+    fun observeConfig(): Flow<BridgeConfigEntity> =
+        bridgeConfigDao.observeConfig().map { upgradeLegacyServerUrl(it ?: BridgeConfigEntity()) }
+
+    suspend fun getConfig(): BridgeConfigEntity {
+        val raw = bridgeConfigDao.getConfig() ?: return BridgeConfigEntity()
+        val upgraded = upgradeLegacyServerUrl(raw)
+        if (upgraded.serverUrl != raw.serverUrl) {
+            configMutex.withLock {
+                bridgeConfigDao.upsert(upgraded)
+            }
+        }
+        return upgraded
+    }
 
     suspend fun applyStandardPreset() {
         configMutex.withLock {

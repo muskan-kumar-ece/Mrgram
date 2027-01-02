@@ -159,7 +159,7 @@ data class BridgeConfigEntity(
     @ColumnInfo(name = "last_dir_sync_sec") val lastDirSyncSec: Long = 0L,
 ) {
     companion object {
-        const val DEFAULT_SERVER_URL = "http://10.0.2.2:3000"
+        const val DEFAULT_SERVER_URL = "https://mrgram-relay-541929898967.asia-south1.run.app"
     }
 }
 

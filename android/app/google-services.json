@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "541929898967",
+    "project_id": "bold-device-q3zd3",
+    "storage_bucket": "bold-device-q3zd3.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:541929898967:android:7ce0ee5bc86a852d770192",
+        "android_client_info": {
+          "package_name": "com.mrgram"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDKgKYAijgvv7vGPxe206qTocUbdZEjrDc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -4,6 +4,8 @@ export interface ServerConfig {
   trustProxy: boolean;
   databaseUrl?: string;
   redisUrl?: string;
+  firestoreProjectId?: string;
+  firestoreDatabaseId?: string;
   fcmProjectId?: string;
   fcmAccessToken?: string;
   mailboxTtlSec: number;
@@ -23,6 +25,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     trustProxy: env.TRUST_PROXY === 'true' || env.TRUST_PROXY === '1',
     databaseUrl: env.DATABASE_URL?.trim() || undefined,
     redisUrl: env.REDIS_URL?.trim() || undefined,
+    firestoreProjectId:
+      env.FIRESTORE_PROJECT_ID?.trim() ||
+      env.GOOGLE_CLOUD_PROJECT?.trim() ||
+      env.FCM_PROJECT_ID?.trim() ||
+      undefined,
+    firestoreDatabaseId: env.FIRESTORE_DATABASE_ID?.trim() || undefined,
     fcmProjectId: env.FCM_PROJECT_ID?.trim() || undefined,
     fcmAccessToken: env.FCM_ACCESS_TOKEN?.trim() || undefined,
     mailboxTtlSec: Number(env.MAILBOX_TTL_SEC ?? 72 * 3600),

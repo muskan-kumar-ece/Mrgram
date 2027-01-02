@@ -83,6 +83,7 @@ export interface PushNotifier {
 
 export class FcmNotifier implements PushNotifier {
   private readonly events: WakeupEvent[] = [];
+  private cachedMetadataToken?: { token: string; expiresAtMs: number };
 
   constructor(
     private readonly fcmProjectId?: string,
@@ -90,6 +91,36 @@ export class FcmNotifier implements PushNotifier {
     private readonly tokenStore: FcmTokenStore = new InMemoryFcmTokenStore(),
     private readonly httpTimeoutMs: number = 5_000,
   ) {}
+
+  private async resolveAccessToken(): Promise<string | undefined> {
+    if (this.fcmAccessToken) return this.fcmAccessToken;
+    const nowMs = Date.now();
+    if (this.cachedMetadataToken && this.cachedMetadataToken.expiresAtMs > nowMs + 60_000) {
+      return this.cachedMetadataToken.token;
+    }
+    try {
+      const resp = await fetch(
+        'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token?scopes=https://www.googleapis.com/auth/firebase.messaging',
+        {
+          headers: { 'Metadata-Flavor': 'Google' },
+          signal: AbortSignal.timeout(1_500),
+        },
+      );
+      if (!resp.ok) return undefined;
+      const body = (await resp.json()) as { access_token?: string; expires_in?: number };
+      if (typeof body.access_token === 'string' && body.access_token.length > 0) {
+        const expiresInMs = Math.max(120, Number(body.expires_in ?? 3600)) * 1000;
+        this.cachedMetadataToken = {
+          token: body.access_token,
+          expiresAtMs: nowMs + expiresInMs,
+        };
+        return body.access_token;
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
 
   async registerToken(serverRoutingToken: string, fcmToken: string): Promise<void> {
     const clean = fcmToken.trim();
@@ -105,12 +136,13 @@ export class FcmNotifier implements PushNotifier {
 
     try {
       fcmToken = normRouting ? await this.tokenStore.getToken(normRouting) : undefined;
-      if (normRouting && fcmToken && this.fcmProjectId && this.fcmAccessToken) {
+      const accessToken = this.fcmProjectId && fcmToken ? await this.resolveAccessToken() : undefined;
+      if (normRouting && fcmToken && this.fcmProjectId && accessToken) {
         const url = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(this.fcmProjectId)}/messages:send`;
         const resp = await fetch(url, {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${this.fcmAccessToken}`,
+            Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({

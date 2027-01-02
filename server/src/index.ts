@@ -17,12 +17,19 @@ import {
   PostgresFcmTokenStore,
   PushNotifier,
 } from './push/FcmNotifier.js';
+import { Firestore } from '@google-cloud/firestore';
 import {
   DirectoryStore,
   InMemoryDirectoryStore,
   PostgresDirectoryStore,
   registerDirectoryRoutes,
 } from './routes/DirectoryRoutes.js';
+import {
+  FirestoreDirectoryStore,
+  FirestoreFcmTokenStore,
+  FirestoreLeaseStore,
+  FirestoreMailboxStore,
+} from './storage/FirestoreStores.js';
 import { AuthResponsePayload, SocketManager } from './ws/SocketManager.js';
 
 export const SERVER_PROTOCOL_VERSION = 1;
@@ -44,16 +51,34 @@ export async function createRelayServer(
 ): Promise<RelayServerInstance> {
   const config: ServerConfig = { ...loadConfig(), ...configOverrides };
   const pool = config.databaseUrl ? new Pool({ connectionString: config.databaseUrl }) : null;
-  const mailboxStore: MailboxStore = pool ? new PostgresMailbox(pool) : new InMemoryMailboxStore();
+  const firestoreDb =
+    !pool && config.firestoreDatabaseId
+      ? new Firestore({
+          projectId: config.firestoreProjectId,
+          databaseId: config.firestoreDatabaseId,
+        })
+      : null;
+
+  const mailboxStore: MailboxStore = pool
+    ? new PostgresMailbox(pool)
+    : firestoreDb
+      ? new FirestoreMailboxStore(firestoreDb)
+      : new InMemoryMailboxStore();
   const directoryStore: DirectoryStore = pool
     ? new PostgresDirectoryStore(pool)
-    : new InMemoryDirectoryStore();
+    : firestoreDb
+      ? new FirestoreDirectoryStore(firestoreDb)
+      : new InMemoryDirectoryStore();
   const leaseStore: LeaseStore = config.redisUrl
     ? new RedisLeaseStore(config.redisUrl, config.leaseTtlSec)
-    : new InMemoryLeaseStore(config.leaseTtlSec);
+    : firestoreDb
+      ? new FirestoreLeaseStore(firestoreDb, config.leaseTtlSec)
+      : new InMemoryLeaseStore(config.leaseTtlSec);
   const fcmTokenStore: FcmTokenStore = pool
     ? new PostgresFcmTokenStore(pool)
-    : new InMemoryFcmTokenStore();
+    : firestoreDb
+      ? new FirestoreFcmTokenStore(firestoreDb)
+      : new InMemoryFcmTokenStore();
 
   await mailboxStore.init();
   await directoryStore.init();
@@ -265,7 +290,8 @@ export async function createRelayServer(
       ready,
       protocolVersion: SERVER_PROTOCOL_VERSION,
       postgres: pool ? (dbOk ? 'ok' : 'down') : 'memory',
-      redis: config.redisUrl ? (redisOk ? 'ok' : 'down') : 'memory',
+      redis: config.redisUrl ? (redisOk ? 'ok' : 'down') : firestoreDb ? 'firestore' : 'memory',
+      firestore: firestoreDb ? (redisOk ? 'ok' : 'down') : 'disabled',
     });
   });
 
