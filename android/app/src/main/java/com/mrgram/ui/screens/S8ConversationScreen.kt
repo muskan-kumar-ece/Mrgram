@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -672,6 +674,90 @@ private fun MessageBubble(
                                         modifier = Modifier.clickable(onClick = onFetchOrResume),
                                     )
                                 }
+                            }
+                        }
+                        val context = LocalContext.current
+                        val localPath = fileMeta?.fullFilePath?.takeIf { it.isNotBlank() }
+                            ?: transfer?.takeIf { it.state == "COMPLETED" }?.filePath?.takeIf { it.isNotBlank() }
+                        val localFile = remember(localPath) { localPath?.let { File(it) }?.takeIf { it.exists() && it.isFile } }
+                        var fileHint by remember(message.msgId) { mutableStateOf<String?>(null) }
+                        if (localFile != null && (transfer == null || transfer.state == "COMPLETED")) {
+                            val chipBg = if (isOutbound) {
+                                MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Surface(
+                                    color = chipBg,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.clickable {
+                                        runCatching {
+                                            val uri = FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                localFile,
+                                            )
+                                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(uri, fileMeta?.mimeType ?: "*/*")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                if (context !is android.app.Activity) {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            }
+                                            context.startActivity(viewIntent)
+                                        }.onFailure {
+                                            fileHint = "No app installed to open this file"
+                                        }
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = fgColor, modifier = Modifier.size(13.dp))
+                                        Text("Open", color = fgColor, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                Surface(
+                                    color = chipBg,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.clickable {
+                                        runCatching {
+                                            val uri = FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                localFile,
+                                            )
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = fileMeta?.mimeType ?: "*/*"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            val chooser = Intent.createChooser(shareIntent, fileMeta?.fileName ?: "Share file").apply {
+                                                if (context !is android.app.Activity) {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                            }
+                                            context.startActivity(chooser)
+                                        }.onFailure {
+                                            fileHint = "Unable to share file"
+                                        }
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = null, tint = fgColor, modifier = Modifier.size(13.dp))
+                                        Text("Share", color = fgColor, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                            fileHint?.let { hint ->
+                                Text(hint, color = subColor, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }

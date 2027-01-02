@@ -27,8 +27,10 @@ import com.mrgram.ui.navigation.PermissionSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -136,8 +138,8 @@ class Step7TransferHardeningTest {
         val rxReady = kotlinx.coroutines.CompletableDeferred<Unit>()
         val rxJob = launch {
             withTimeout(5_000L) {
-                transportServer.incomingFrames
-                    .also { rxReady.complete(Unit) }
+                (transportServer.incomingFrames as SharedFlow<ByteArray>)
+                    .onSubscription { rxReady.complete(Unit) }
                     .take(5)
                     .toList(collected)
             }

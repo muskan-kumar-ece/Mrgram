@@ -1,10 +1,14 @@
 package com.mrgram
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -49,13 +53,35 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            MrGramTheme {
-                Surface(
+            val isDark = isSystemInDarkTheme()
+            DisposableEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                )
+                onDispose {}
+            }
+
+            MrGramTheme(darkTheme = isDark) {
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .systemBarsPadding(),
-                    color = MaterialTheme.colorScheme.background,
+                        .background(MaterialTheme.colorScheme.background),
                 ) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .systemBarsPadding(),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
                     val launchVm: LaunchViewModel = hiltViewModel()
                     val dest by launchVm.destination.collectAsState()
                     val lifecycleOwner = LocalLifecycleOwner.current
@@ -98,6 +124,7 @@ class MainActivity : ComponentActivity() {
                             pendingDeepLink = deepLink,
                             onDeepLinkConsumed = { pendingDeepLink.value = null },
                         )
+                    }
                     }
                 }
             }

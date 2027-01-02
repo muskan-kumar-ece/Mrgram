@@ -283,10 +283,9 @@ fun S6RadarBridgeScreen(
                     }
                     Slider(
                         value = capDraft,
-                        onValueChange = { capDraft = it },
+                        onValueChange = { capDraft = ((it.roundToInt() + 2) / 5 * 5).coerceIn(10, 200).toFloat() },
                         onValueChangeFinished = { viewModel.setDailyCapMb(capDraft.roundToInt()) },
                         valueRange = 10f..200f,
-                        steps = 37,
                     )
                     LinearProgressIndicator(
                         progress = { usageFraction },

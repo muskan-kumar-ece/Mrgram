@@ -361,6 +361,25 @@ class Step4BridgeTest {
     }
 
     @Test
+    fun `BridgeRepository migrates legacy 10_0_2_2 serverUrl inside locked updates without deadlock`() = runTest {
+        db.bridgeConfigDao().upsert(
+            com.mrgram.data.local.entities.BridgeConfigEntity(
+                serverUrl = "http://10.0.2.2:3000",
+                onboardingDone = false,
+            )
+        )
+        val bridgeRepo = BridgeRepository(db.bridgeConfigDao())
+        bridgeRepo.applyStandardPreset()
+        bridgeRepo.updateBridgeSettings(dailyCapMb = 50)
+        bridgeRepo.recordTransitRelayUsage(byteCount = 1024, isMeteredCellular = true)
+
+        val updated = bridgeRepo.getConfig()
+        assertEquals(com.mrgram.data.local.entities.BridgeConfigEntity.DEFAULT_SERVER_URL, updated.serverUrl)
+        assertEquals(50, updated.dailyCapMb)
+        assertTrue(updated.onboardingDone)
+    }
+
+    @Test
     fun `S4-H3 OutboundDeliveryTracker enforces 15s cooldown before OutboundRouterLoop resolves unicast targets`() = runTest {
         val idRepo = IdentityRepository(db.identityDao(), FakeVault())
         idRepo.createIdentity("RelayNode", nowEpochSec = 1000L)

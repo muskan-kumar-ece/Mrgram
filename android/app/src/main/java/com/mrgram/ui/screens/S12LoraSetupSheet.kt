@@ -229,8 +229,13 @@ fun S12LoraSetupSheet(
                         Text("Send Range Test Ping")
                     }
                     status.lastPing?.let { ping ->
+                        val metrics = if (ping.rssiDbm != null && ping.snrDb != null) {
+                            "RSSI ${ping.rssiDbm} dBm · SNR ${ping.snrDb} dB"
+                        } else {
+                            "TX OK (no board PONG telemetry)"
+                        }
                         Text(
-                            "Last Ping (${ping.band.code}): RSSI ${ping.rssiDbm} dBm · SNR ${ping.snrDb} dB · ${ping.latencyMs} ms",
+                            "Last Ping (${ping.band.code}): $metrics · ${ping.latencyMs} ms",
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.bodySmall,
                             color = ext.success,

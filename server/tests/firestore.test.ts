@@ -320,4 +320,53 @@ describe('FirestoreStores & FcmNotifier Metadata Auth', () => {
     expect(metadataCalls).toHaveLength(1);
     expect(fcmCalls).toHaveLength(2);
   });
+
+  it('accepts REGISTER_FCM over WebSocket after AUTH_OK', async () => {
+    const { ed25519 } = await import('@noble/curves/ed25519');
+    const { WebSocket } = await import('ws');
+    const crypto = await import('../src/protocol/crypto.js');
+    const { createRelayServer } = await import('../src/index.js');
+
+    const srv = await createRelayServer({ host: '127.0.0.1', port: 0 });
+    const addr = await srv.start();
+    const port = Number(new URL(addr).port);
+
+    try {
+      const priv = ed25519.utils.randomPrivateKey();
+      const pub = ed25519.getPublicKey(priv);
+      const token = crypto.bytesToHex(crypto.deriveServerRoutingToken(pub));
+
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+      const ack = await new Promise<{ type: string; ok: boolean }>((resolve, reject) => {
+        ws.on('message', (d) => {
+          const m = JSON.parse(d.toString()) as { type: string; nonce?: string; ok?: boolean };
+          if (m.type === 'AUTH_CHALLENGE' && m.nonce) {
+            const sig = crypto.bytesToHex(
+              ed25519.sign(crypto.buildWsAuthPayload(m.nonce, token, ''), priv),
+            );
+            ws.send(
+              JSON.stringify({
+                type: 'AUTH_RESPONSE',
+                serverRoutingToken: token,
+                ed25519Pub: crypto.bytesToHex(pub),
+                nonce: m.nonce,
+                bridgeActive: false,
+                sig,
+              }),
+            );
+          } else if (m.type === 'AUTH_OK') {
+            ws.send(JSON.stringify({ type: 'REGISTER_FCM', fcmToken: 'late-fcm-token-123' }));
+          } else if (m.type === 'REGISTER_FCM_ACK') {
+            resolve({ type: m.type, ok: Boolean(m.ok) });
+          }
+        });
+        ws.on('error', reject);
+      });
+
+      expect(ack).toEqual({ type: 'REGISTER_FCM_ACK', ok: true });
+      ws.close();
+    } finally {
+      await srv.close();
+    }
+  });
 });

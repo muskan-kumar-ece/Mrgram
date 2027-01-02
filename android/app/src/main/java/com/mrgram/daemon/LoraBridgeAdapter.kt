@@ -60,8 +60,8 @@ data class LoraDeviceDescriptor(
 
 data class LoraPingResult(
     val band: LoraBand,
-    val rssiDbm: Int,
-    val snrDb: Double,
+    val rssiDbm: Int?,
+    val snrDb: Double?,
     val latencyMs: Long,
     val timestampMs: Long,
 )
@@ -376,10 +376,27 @@ class UsbSerialLoraDriver(
 
     override suspend fun sendPing(band: LoraBand): LoraPingResult? {
         val t0 = System.currentTimeMillis()
+        val pongDeferred = kotlinx.coroutines.CompletableDeferred<Pair<Int?, Double?>>()
+        val listenJob = scope.launch {
+            incomingKissFrames.collect { raw ->
+                val text = LoraKissCodec.decodeFrame(raw)?.toString(Charsets.UTF_8) ?: return@collect
+                if (text.startsWith("MRGRAM_LORA_PONG:")) {
+                    val parts = text.removePrefix("MRGRAM_LORA_PONG:").split(":")
+                    val rssi = parts.getOrNull(0)?.toIntOrNull()
+                    val snr = parts.getOrNull(1)?.toDoubleOrNull()
+                    pongDeferred.complete(rssi to snr)
+                }
+            }
+        }
         val ok = sendRawFrame(LoraKissCodec.encodeFrame("MRGRAM_LORA_PING:${band.code}".toByteArray(Charsets.UTF_8)))
-        if (!ok) return null
+        if (!ok) {
+            listenJob.cancel()
+            return null
+        }
+        val telemetry = withTimeoutOrNull(1_200L) { pongDeferred.await() }
+        listenJob.cancel()
         val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-        return LoraPingResult(band, -88, 7.5, elapsed, System.currentTimeMillis())
+        return LoraPingResult(band, telemetry?.first, telemetry?.second, elapsed, System.currentTimeMillis())
     }
 
     override suspend fun close() {
@@ -612,10 +629,15 @@ class LoraBridgeAdapter @Inject constructor(
         val band = _status.value.band
         val res = runCatching { driver.sendPing(band) }.getOrNull()
         if (res != null) {
+            val metrics = if (res.rssiDbm != null && res.snrDb != null) {
+                "RSSI ${res.rssiDbm} dBm · SNR ${res.snrDb} dB"
+            } else {
+                "TX OK (awaiting board PONG telemetry)"
+            }
             _status.value = _status.value.copy(
                 lastPing = res,
                 txCount = _status.value.txCount + 1L,
-                statusNotice = "Ping OK on ${band.code}: RSSI ${res.rssiDbm} dBm · SNR ${res.snrDb} dB (${res.latencyMs}ms)",
+                statusNotice = "Ping OK on ${band.code}: $metrics (${res.latencyMs}ms)",
             )
         } else {
             driverCollectJob?.cancel()

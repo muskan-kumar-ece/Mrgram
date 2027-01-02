@@ -87,6 +87,24 @@ class CloudRelayClient @Inject constructor(
     private var reconnectJob: Job? = null
     private var pingJob: Job? = null
 
+    init {
+        FcmTokenHolder.setOnTokenChangedListener { token ->
+            registerFcmToken(token)
+        }
+    }
+
+    fun registerFcmToken(fcmToken: String) {
+        val clean = fcmToken.trim()
+        if (clean.isEmpty()) return
+        if (_isAuthenticated.value) {
+            val payload = JSONObject()
+                .put("type", "REGISTER_FCM")
+                .put("fcmToken", clean)
+                .toString()
+            scope.launch { activeSocket?.sendText(payload) }
+        }
+    }
+
     fun connect(
         serverUrl: String,
         gwId: String,

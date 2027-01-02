@@ -246,6 +246,19 @@ export async function createRelayServer(
           break;
         }
 
+        case 'REGISTER_FCM': {
+          const fcmToken = typeof msg.fcmToken === 'string' ? msg.fcmToken.trim() : '';
+          if (!fcmToken || fcmToken.length > 4096) {
+            socketManager.sendJson(session, { type: 'ERROR', error: 'Invalid fcmToken' });
+            break;
+          }
+          if (session.serverRoutingToken) {
+            await pushNotifier.registerToken(session.serverRoutingToken, fcmToken);
+          }
+          socketManager.sendJson(session, { type: 'REGISTER_FCM_ACK', ok: true });
+          break;
+        }
+
         default:
           socketManager.sendJson(session, { type: 'ERROR', error: `Unsupported WS frame type: ${type}` });
       }

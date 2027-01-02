@@ -23,23 +23,24 @@ class BridgeRepository @Inject constructor(
             config
         }
 
-    fun observeConfig(): Flow<BridgeConfigEntity> =
-        bridgeConfigDao.observeConfig().map { upgradeLegacyServerUrl(it ?: BridgeConfigEntity()) }
-
-    suspend fun getConfig(): BridgeConfigEntity {
+    private suspend fun getConfigLocked(): BridgeConfigEntity {
         val raw = bridgeConfigDao.getConfig() ?: return BridgeConfigEntity()
         val upgraded = upgradeLegacyServerUrl(raw)
         if (upgraded.serverUrl != raw.serverUrl) {
-            configMutex.withLock {
-                bridgeConfigDao.upsert(upgraded)
-            }
+            bridgeConfigDao.upsert(upgraded)
         }
         return upgraded
     }
 
+    fun observeConfig(): Flow<BridgeConfigEntity> =
+        bridgeConfigDao.observeConfig().map { upgradeLegacyServerUrl(it ?: BridgeConfigEntity()) }
+
+    suspend fun getConfig(): BridgeConfigEntity =
+        configMutex.withLock { getConfigLocked() }
+
     suspend fun applyStandardPreset() {
         configMutex.withLock {
-            val current = getConfig()
+            val current = getConfigLocked()
             bridgeConfigDao.upsert(
                 current.copy(
                     bridgeMode = BridgeMode.SOS_TEXT.name,
@@ -54,7 +55,7 @@ class BridgeRepository @Inject constructor(
 
     suspend fun applyStrictOfflinePreset() {
         configMutex.withLock {
-            val current = getConfig()
+            val current = getConfigLocked()
             bridgeConfigDao.upsert(
                 current.copy(
                     bridgeMode = BridgeMode.OFF.name,
@@ -74,7 +75,7 @@ class BridgeRepository @Inject constructor(
         serverUrl: String? = null,
     ) {
         configMutex.withLock {
-            val c = getConfig()
+            val c = getConfigLocked()
             val cleanUrl = serverUrl?.let { normalizeValidServerUrl(it) }
             bridgeConfigDao.upsert(
                 c.copy(
@@ -99,7 +100,7 @@ class BridgeRepository @Inject constructor(
 
     suspend fun saveDirectorySyncCursor(syncedSec: Long) {
         configMutex.withLock {
-            val c = getConfig()
+            val c = getConfigLocked()
             val clamped = syncedSec.coerceAtLeast(0L)
             if (clamped != c.lastDirSyncSec) {
                 bridgeConfigDao.upsert(c.copy(lastDirSyncSec = clamped))
@@ -123,7 +124,7 @@ class BridgeRepository @Inject constructor(
         nowSec: Long = System.currentTimeMillis() / 1000L,
     ) {
         configMutex.withLock {
-            val c = getConfig()
+            val c = getConfigLocked()
             val today = nowSec / 86_400L
             val baseBytes = if (c.quotaDayEpoch == today) c.cellularBytesToday else 0L
             val addedBytes = if (isMeteredCellular) byteCount.coerceAtLeast(0).toLong() else 0L
@@ -139,7 +140,7 @@ class BridgeRepository @Inject constructor(
 
     suspend fun resetDailyQuotaIfNewDay(nowSec: Long = System.currentTimeMillis() / 1000L) {
         configMutex.withLock {
-            val c = getConfig()
+            val c = getConfigLocked()
             val today = nowSec / 86_400L
             if (c.quotaDayEpoch != today && c.cellularBytesToday != 0L) {
                 bridgeConfigDao.upsert(c.copy(cellularBytesToday = 0L, quotaDayEpoch = today))

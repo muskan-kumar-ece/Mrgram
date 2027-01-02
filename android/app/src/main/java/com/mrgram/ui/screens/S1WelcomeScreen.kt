@@ -218,7 +218,7 @@ fun S1WelcomeScreen(
         OutlinedTextField(
             value = state.handle,
             onValueChange = viewModel::onHandleChange,
-            label = { Text("@handle or phone (optional)") },
+            label = { Text("@handle (optional, a–z / 0–9 / _)") },
             placeholder = { Text("For online discovery later") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
