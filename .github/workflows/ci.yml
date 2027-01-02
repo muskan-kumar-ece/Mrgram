@@ -3,11 +3,12 @@ name: MrGram CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -63,19 +64,23 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode release keystore (if configured)
-        if: ${{ secrets.MRGRAM_KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.MRGRAM_KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > mrgram-release.jks
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > mrgram-release.jks
+          fi
 
       - name: Run Android unit tests and build APKs & AAB
         env:
-          MRGRAM_KEYSTORE_PATH: ${{ secrets.MRGRAM_KEYSTORE_BASE64 != '' && 'mrgram-release.jks' || '' }}
           MRGRAM_KEYSTORE_PASSWORD: ${{ secrets.MRGRAM_KEYSTORE_PASSWORD }}
           MRGRAM_KEY_ALIAS: ${{ secrets.MRGRAM_KEY_ALIAS }}
           MRGRAM_KEY_PASSWORD: ${{ secrets.MRGRAM_KEY_PASSWORD }}
-        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease bundleRelease --no-daemon
+        run: |
+          if [ -f mrgram-release.jks ]; then
+            export MRGRAM_KEYSTORE_PATH="mrgram-release.jks"
+          fi
+          ./gradlew testDebugUnitTest assembleDebug assembleRelease bundleRelease --no-daemon
 
       - name: Upload APK & AAB artifacts
         uses: actions/upload-artifact@v4
@@ -85,3 +90,12 @@ jobs:
             android/app/build/outputs/apk/debug/app-debug.apk
             android/app/build/outputs/apk/release/*.apk
             android/app/build/outputs/bundle/release/*.aab
+
+      - name: Publish GitHub Release (on version tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          gh release create "$TAG" "$APK" --title "MrGram $TAG" --notes "Automated release for $TAG (Production Cloud Run + Firestore relay)." || gh release upload "$TAG" "$APK" --clobber
